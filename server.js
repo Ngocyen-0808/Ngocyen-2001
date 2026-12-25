@@ -91,4 +91,92 @@ app.post("/render-pick-png", async (req, res) => {
             <td class="left">${escapeHtml(r?.name)}</td>
             <td>${total}</td>
             <td style="background:${bg};color:${color};font-weight:700;">${val}</td>
-            <td style="background:${bg};color:${color};
+            <td style="background:${bg};color:${color};font-weight:700;">${status}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px;
+    width: 780px;
+    font-family: "DejaVu Sans", Arial, sans-serif;
+    background: #fff;
+    color: #111827;
+  }
+  .title { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .meta { font-size: 13px; color: #374151; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; table-layout: fixed; }
+  th, td { border: 1px solid #d1d5db; padding: 7px 10px; text-align: center; word-break: break-word; }
+  th { background: #1f2937; color: #fff; }
+  th:nth-child(1), td:nth-child(1) { width: 56px; }
+  th:nth-child(3), td:nth-child(3) { width: 90px; }
+  th:nth-child(4), td:nth-child(4) { width: 105px; }
+  th:nth-child(5), td:nth-child(5) { width: 115px; }
+  td.left { text-align: left; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div id="report">
+    <div class="title">BÁO CÁO Prod PICK — KHUNG ${escapeHtml(hour)}h</div>
+    <div class="meta">Ngày: ${escapeHtml(date)} | KPI: ${escapeHtml(targetProd)} | Số HC có SL: ${sorted.length}</div>
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th style="text-align:left;">Name</th>
+          <th>Tổng</th>
+          <th>Giờ ${escapeHtml(hour)}h</th>
+          <th>Trạng thái</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${trHtml || `<tr><td colspan="5">Không có dữ liệu &gt; 0</td></tr>`}
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>`;
+
+    const browser = await getBrowser();
+    page = await browser.newPage({ viewport: { width: 780, height: 600 } });
+    page.setDefaultTimeout(20000);
+    await page.setContent(html, { waitUntil: "domcontentloaded" });
+
+    const reportEl = await page.$("#report");
+    const pngBuffer = await reportEl.screenshot({ type: "png" });
+
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(pngBuffer);
+  } catch (err) {
+    console.error("Render error:", err);
+    res.status(500).json({ error: err?.message || String(err) });
+  } finally {
+    if (page) {
+      await page.close().catch(() => {});
+    }
+  }
+});
+
+const port = process.env.PORT || 8080;
+const server = app.listen(port, () => console.log("Listening on :" + port));
+
+async function shutdown() {
+  server.close();
+  if (browserPromise) {
+    const browser = await browserPromise.catch(() => null);
+    if (browser) await browser.close().catch(() => {});
+  }
+  process.exit(0);
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
