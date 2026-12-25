@@ -1,7 +1,8 @@
 {
-  "name": "seatalk-img-bot",
+  "name": "ngocyen-2001",
   "version": "1.0.0",
   "type": "module",
+  "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
