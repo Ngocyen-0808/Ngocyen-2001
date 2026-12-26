@@ -70,29 +70,12 @@ function parseRequestBody(req) {
 }
 
 function getChallenge(req, body) {
-  if (
-    body &&
-    typeof body === "object" &&
-    body.seatalk_challenge !== undefined
-  ) {
-    return body.seatalk_challenge;
-  }
-
-  if (
-    body &&
-    typeof body === "object" &&
-    body.data &&
-    typeof body.data === "object" &&
-    body.data.seatalk_challenge !== undefined
-  ) {
-    return body.data.seatalk_challenge;
-  }
-
-  if (req.query?.seatalk_challenge !== undefined) {
-    return req.query.seatalk_challenge;
-  }
-
-  return undefined;
+  return (
+    body?.seatalk_challenge ??
+    body?.event?.seatalk_challenge ??
+    body?.data?.seatalk_challenge ??
+    req.query?.seatalk_challenge
+  );
 }
 
 function escapeHtml(str) {
