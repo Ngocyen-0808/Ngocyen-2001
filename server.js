@@ -151,7 +151,10 @@ console.log("RESPONSE CHALLENGE:", responseText);
       console.log("Verification challenge received.");
       console.log("Challenge length:", responseText.length);
       console.log("Response body:", JSON.stringify(responseText));
-
+res.on("finish", () => {
+  console.log("ACTUAL HTTP STATUS:", res.statusCode);
+  console.log("ACTUAL CONTENT TYPE:", res.getHeader("Content-Type"));
+});
       return res
         .status(200)
         .type("text/plain")
