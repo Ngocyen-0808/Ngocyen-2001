@@ -113,7 +113,6 @@ app.get("/health", (req, res) => {
   return res.status(200).send("ok");
 });
 
-
 // ==================================================
 // 4. SEATALK CALLBACK
 // ==================================================
@@ -121,7 +120,6 @@ app.get("/health", (req, res) => {
 app.post("/callback", (req, res) => {
   const startedAt = Date.now();
 
-  // Đọc challenge trực tiếp từ body đã được parse
   let body;
 
   try {
@@ -136,42 +134,108 @@ app.post("/callback", (req, res) => {
   console.log("========== SEATALK CALLBACK ==========");
   console.log("Event type:", eventType || "UNKNOWN");
 
-  // SeaTalk verification
+  // ----------------------------------------------
+  // SEATALK CONNECTION VERIFICATION
+  // ----------------------------------------------
+
   if (eventType === "event_verification") {
     const challenge = body?.event?.seatalk_challenge;
 
-    if (typeof challenge !== "string" || challenge.length === 0) {
+    if (
+      typeof challenge !== "string" ||
+      challenge.length === 0
+    ) {
       console.error("Invalid or missing seatalk_challenge");
       return res.status(400).end();
     }
 
-    // Trả nguyên văn challenge, không JSON, không thêm ký tự
     res.statusCode = 200;
-    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+
+    res.setHeader(
+      "Content-Type",
+      "text/plain; charset=utf-8"
+    );
+
     res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Content-Length", Buffer.byteLength(challenge, "utf8"));
+
+    res.setHeader(
+      "Content-Length",
+      Buffer.byteLength(challenge, "utf8")
+    );
 
     console.log("Challenge:", challenge);
-    console.log("Response time:", Date.now() - startedAt, "ms");
+    console.log(
+      "Response time:",
+      Date.now() - startedAt,
+      "ms"
+    );
+
+    res.on("finish", () => {
+      console.log("========== RESPONSE SENT ==========");
+      console.log("HTTP STATUS:", res.statusCode);
+      console.log(
+        "CONTENT TYPE:",
+        res.getHeader("Content-Type")
+      );
+      console.log(
+        "CONTENT LENGTH:",
+        res.getHeader("Content-Length")
+      );
+      console.log(
+        "EXPECTED BODY:",
+        JSON.stringify(challenge)
+      );
+      console.log(
+        "BODY BYTES:",
+        Buffer.byteLength(challenge, "utf8")
+      );
+      console.log(
+        "RESPONSE FINISHED:",
+        res.writableFinished
+      );
+      console.log("===================================");
+    });
 
     return res.end(challenge, "utf8");
   }
 
-  // Hỗ trợ các dạng challenge khác
+  // ----------------------------------------------
+  // OTHER CHALLENGE FORMATS
+  // ----------------------------------------------
+
   const challenge =
     body?.seatalk_challenge ??
     body?.event?.seatalk_challenge ??
     body?.data?.seatalk_challenge;
 
-  if (typeof challenge === "string" && challenge.length > 0) {
+  if (
+    typeof challenge === "string" &&
+    challenge.length > 0
+  ) {
     res.statusCode = 200;
-    res.setHeader("Content-Type", "text/plain; charset=utf-8");
-    res.setHeader("Content-Length", Buffer.byteLength(challenge, "utf8"));
+
+    res.setHeader(
+      "Content-Type",
+      "text/plain; charset=utf-8"
+    );
+
+    res.setHeader(
+      "Content-Length",
+      Buffer.byteLength(challenge, "utf8")
+    );
+
     return res.end(challenge, "utf8");
   }
 
-  // Sự kiện thông thường
-  console.log("Event keys:", Object.keys(body?.event || {}));
+  // ----------------------------------------------
+  // NORMAL SEATALK EVENTS
+  // ----------------------------------------------
+
+  console.log(
+    "Event keys:",
+    Object.keys(body?.event || {})
+  );
+
   console.log("Event received successfully.");
   console.log("======================================");
 
@@ -180,7 +244,6 @@ app.post("/callback", (req, res) => {
     received: true
   });
 });
-
 
 // ==================================================
 // 5. RENDER PICK PNG
@@ -251,7 +314,9 @@ app.post("/render-pick-png", async (req, res) => {
 <head>
 <meta charset="utf-8" />
 <style>
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
 
 body {
   margin: 0;
@@ -311,6 +376,7 @@ td.left {
 }
 </style>
 </head>
+
 <body>
 <div id="report">
 
@@ -395,6 +461,10 @@ const port = process.env.PORT || 8080;
 const server = app.listen(port, () => {
   console.log("Listening on :" + port);
 });
+
+// ==================================================
+// 7. GRACEFUL SHUTDOWN
+// ==================================================
 
 async function shutdown() {
   console.log("Shutting down server...");
