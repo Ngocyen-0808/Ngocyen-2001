@@ -113,6 +113,7 @@ app.get("/health", (req, res) => {
   return res.status(200).send("ok");
 });
 
+
 // ==================================================
 // 4. SEATALK CALLBACK
 // ==================================================
@@ -122,11 +123,15 @@ app.post("/callback", (req, res) => {
 
   let body;
 
+  // 1. Parse dữ liệu SeaTalk gửi đến
   try {
     body = parseRequestBody(req);
   } catch (err) {
     console.error("Cannot parse callback body:", err);
-    return res.status(400).end();
+
+    return res.status(400).json({
+      error: "Invalid request body"
+    });
   }
 
   const eventType = body?.event_type;
@@ -134,10 +139,7 @@ app.post("/callback", (req, res) => {
   console.log("========== SEATALK CALLBACK ==========");
   console.log("Event type:", eventType || "UNKNOWN");
 
-  // ----------------------------------------------
-  // SEATALK CONNECTION VERIFICATION
-  // ----------------------------------------------
-
+  // 2. XÁC MINH CALLBACK URL
   if (eventType === "event_verification") {
     const challenge = body?.event?.seatalk_challenge;
 
@@ -145,25 +147,22 @@ app.post("/callback", (req, res) => {
       typeof challenge !== "string" ||
       challenge.length === 0
     ) {
-      console.error("Invalid or missing seatalk_challenge");
-      return res.status(400).end();
+      console.error("Missing seatalk_challenge");
+
+      return res.status(400).json({
+        error: "Missing seatalk_challenge"
+      });
     }
 
-    res.statusCode = 200;
+    // Phản hồi đúng định dạng JSON theo tài liệu SeaTalk
+    const responseData = {
+      seatalk_challenge: challenge
+    };
 
-    res.setHeader(
-      "Content-Type",
-      "text/plain; charset=utf-8"
-    );
-
-    res.setHeader("Cache-Control", "no-store");
-
-    res.setHeader(
-      "Content-Length",
-      Buffer.byteLength(challenge, "utf8")
-    );
+    const responseBody = JSON.stringify(responseData);
 
     console.log("Challenge:", challenge);
+    console.log("Response JSON:", responseBody);
     console.log(
       "Response time:",
       Date.now() - startedAt,
@@ -182,55 +181,16 @@ app.post("/callback", (req, res) => {
         res.getHeader("Content-Length")
       );
       console.log(
-        "EXPECTED BODY:",
-        JSON.stringify(challenge)
-      );
-      console.log(
-        "BODY BYTES:",
-        Buffer.byteLength(challenge, "utf8")
-      );
-      console.log(
         "RESPONSE FINISHED:",
         res.writableFinished
       );
       console.log("===================================");
     });
 
-    return res.end(challenge, "utf8");
+    return res.status(200).json(responseData);
   }
 
-  // ----------------------------------------------
-  // OTHER CHALLENGE FORMATS
-  // ----------------------------------------------
-
-  const challenge =
-    body?.seatalk_challenge ??
-    body?.event?.seatalk_challenge ??
-    body?.data?.seatalk_challenge;
-
-  if (
-    typeof challenge === "string" &&
-    challenge.length > 0
-  ) {
-    res.statusCode = 200;
-
-    res.setHeader(
-      "Content-Type",
-      "text/plain; charset=utf-8"
-    );
-
-    res.setHeader(
-      "Content-Length",
-      Buffer.byteLength(challenge, "utf8")
-    );
-
-    return res.end(challenge, "utf8");
-  }
-
-  // ----------------------------------------------
-  // NORMAL SEATALK EVENTS
-  // ----------------------------------------------
-
+  // 3. CÁC EVENT KHÁC TỪ SEATALK
   console.log(
     "Event keys:",
     Object.keys(body?.event || {})
