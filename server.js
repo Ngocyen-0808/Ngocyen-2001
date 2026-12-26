@@ -113,83 +113,74 @@ app.get("/health", (req, res) => {
   return res.status(200).send("ok");
 });
 
+
 // ==================================================
 // 4. SEATALK CALLBACK
 // ==================================================
 
-
 app.post("/callback", (req, res) => {
+  const startedAt = Date.now();
+
+  // Đọc challenge trực tiếp từ body đã được parse
+  let body;
+
   try {
-    const body = parseRequestBody(req);
-
-    console.log("CONTENT TYPE:", req.headers["content-type"]);
-    console.log(
-      "RAW BODY:",
-      Buffer.isBuffer(req.body)
-        ? req.body.toString("utf8")
-        : String(req.body ?? "")
-    );
-    console.log("PARSED BODY:", JSON.stringify(body));
-
-    console.log("========== SEATALK CALLBACK ==========");
-
-    const eventType = body?.event_type;
-    console.log("Event type:", eventType || "UNKNOWN");
-
-    // SeaTalk connection verification
-    if (eventType === "event_verification") {
-      const challenge = body?.event?.seatalk_challenge;
-
-      if (challenge === undefined || challenge === null) {
-        console.error("Verification challenge missing");
-        return res.status(400).type("text/plain").end("Missing challenge");
-      }
-
-      const responseText = String(challenge);
-console.log("RESPONSE CONTENT TYPE: text/plain; charset=utf-8");
-console.log("RESPONSE CHALLENGE:", responseText);
-      console.log("Verification challenge received.");
-      console.log("Challenge length:", responseText.length);
-      console.log("Response body:", JSON.stringify(responseText));
-res.on("finish", () => {
-  console.log("ACTUAL HTTP STATUS:", res.statusCode);
-  console.log("ACTUAL CONTENT TYPE:", res.getHeader("Content-Type"));
-});
-      return res
-        .status(200)
-        .type("text/plain")
-        .end(responseText);
-    }
-
-    // Hỗ trợ Challenge ở các định dạng khác
-    const challenge =
-      body?.seatalk_challenge ??
-      body?.event?.seatalk_challenge ??
-      body?.data?.seatalk_challenge ??
-      req.query?.seatalk_challenge;
-
-    if (challenge !== undefined && challenge !== null) {
-      return res
-        .status(200)
-        .type("text/plain")
-        .end(String(challenge));
-    }
-
-    // Sự kiện bình thường
-    console.log("Event keys:", Object.keys(body?.event || {}));
-    console.log("Event received successfully.");
-    console.log("======================================");
-
-    return res.status(200).json({
-      success: true,
-      received: true
-    });
-
+    body = parseRequestBody(req);
   } catch (err) {
-    console.error("Callback error:", err);
-    return res.status(500).type("text/plain").end("Internal Server Error");
+    console.error("Cannot parse callback body:", err);
+    return res.status(400).end();
   }
+
+  const eventType = body?.event_type;
+
+  console.log("========== SEATALK CALLBACK ==========");
+  console.log("Event type:", eventType || "UNKNOWN");
+
+  // SeaTalk verification
+  if (eventType === "event_verification") {
+    const challenge = body?.event?.seatalk_challenge;
+
+    if (typeof challenge !== "string" || challenge.length === 0) {
+      console.error("Invalid or missing seatalk_challenge");
+      return res.status(400).end();
+    }
+
+    // Trả nguyên văn challenge, không JSON, không thêm ký tự
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Length", Buffer.byteLength(challenge, "utf8"));
+
+    console.log("Challenge:", challenge);
+    console.log("Response time:", Date.now() - startedAt, "ms");
+
+    return res.end(challenge, "utf8");
+  }
+
+  // Hỗ trợ các dạng challenge khác
+  const challenge =
+    body?.seatalk_challenge ??
+    body?.event?.seatalk_challenge ??
+    body?.data?.seatalk_challenge;
+
+  if (typeof challenge === "string" && challenge.length > 0) {
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Content-Length", Buffer.byteLength(challenge, "utf8"));
+    return res.end(challenge, "utf8");
+  }
+
+  // Sự kiện thông thường
+  console.log("Event keys:", Object.keys(body?.event || {}));
+  console.log("Event received successfully.");
+  console.log("======================================");
+
+  return res.status(200).json({
+    success: true,
+    received: true
+  });
 });
+
 
 // ==================================================
 // 5. RENDER PICK PNG
