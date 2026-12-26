@@ -138,13 +138,12 @@ app.post("/callback", (req, res) => {
 
       const responseText = String(challenge);
 
-      console.log("Verification challenge received.");
-      console.log("Challenge length:", responseText.length);
+     console.log("Verification challenge received.");
+console.log("Challenge length:", responseText.length);
+console.log("Response status: 200");
+console.log("Response body:", JSON.stringify(responseText));
 
-      return res
-        .status(200)
-        .set("Content-Type", "text/plain; charset=utf-8")
-        .send(responseText);
+return res.status(200).send(responseText);
     }
 
     // Hỗ trợ các trường hợp Challenge khác
