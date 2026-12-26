@@ -146,7 +146,8 @@ app.post("/callback", (req, res) => {
       }
 
       const responseText = String(challenge);
-
+console.log("RESPONSE CONTENT TYPE: text/plain; charset=utf-8");
+console.log("RESPONSE CHALLENGE:", responseText);
       console.log("Verification challenge received.");
       console.log("Challenge length:", responseText.length);
       console.log("Response body:", JSON.stringify(responseText));
