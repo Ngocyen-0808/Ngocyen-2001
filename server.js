@@ -117,15 +117,23 @@ app.get("/health", (req, res) => {
 // 4. SEATALK CALLBACK
 // ==================================================
 
+
 app.post("/callback", (req, res) => {
   try {
     const body = parseRequestBody(req);
-console.log("CONTENT TYPE:", req.headers["content-type"]);
-console.log("RAW BODY:", req.body.toString("utf8"));
-console.log("PARSED BODY:", JSON.stringify(body));
-    const eventType = body?.event_type;
+
+    console.log("CONTENT TYPE:", req.headers["content-type"]);
+    console.log(
+      "RAW BODY:",
+      Buffer.isBuffer(req.body)
+        ? req.body.toString("utf8")
+        : String(req.body ?? "")
+    );
+    console.log("PARSED BODY:", JSON.stringify(body));
 
     console.log("========== SEATALK CALLBACK ==========");
+
+    const eventType = body?.event_type;
     console.log("Event type:", eventType || "UNKNOWN");
 
     // SeaTalk connection verification
@@ -134,21 +142,22 @@ console.log("PARSED BODY:", JSON.stringify(body));
 
       if (challenge === undefined || challenge === null) {
         console.error("Verification challenge missing");
-
-        return res.status(400).type("text/plain").send("Missing challenge");
+        return res.status(400).type("text/plain").end("Missing challenge");
       }
 
       const responseText = String(challenge);
 
-     console.log("Verification challenge received.");
-console.log("Challenge length:", responseText.length);
-console.log("Response status: 200");
-console.log("Response body:", JSON.stringify(responseText));
+      console.log("Verification challenge received.");
+      console.log("Challenge length:", responseText.length);
+      console.log("Response body:", JSON.stringify(responseText));
 
-return res.status(200).send(responseText);
+      return res
+        .status(200)
+        .type("text/plain")
+        .end(responseText);
     }
 
-    // Hỗ trợ các trường hợp Challenge khác
+    // Hỗ trợ Challenge ở các định dạng khác
     const challenge =
       body?.seatalk_challenge ??
       body?.event?.seatalk_challenge ??
@@ -156,18 +165,14 @@ return res.status(200).send(responseText);
       req.query?.seatalk_challenge;
 
     if (challenge !== undefined && challenge !== null) {
-     return res
-  .status(200)
-  .set("Content-Type", "text/plain; charset=utf-8")
-  .end(responseText);
+      return res
+        .status(200)
+        .type("text/plain")
+        .end(String(challenge));
     }
 
-    // Nhận sự kiện bình thường
-    console.log(
-      "Event keys:",
-      Object.keys(body?.event || {})
-    );
-
+    // Sự kiện bình thường
+    console.log("Event keys:", Object.keys(body?.event || {}));
     console.log("Event received successfully.");
     console.log("======================================");
 
@@ -178,8 +183,7 @@ return res.status(200).send(responseText);
 
   } catch (err) {
     console.error("Callback error:", err);
-
-    return res.status(500).type("text/plain").send("Internal Server Error");
+    return res.status(500).type("text/plain").end("Internal Server Error");
   }
 });
 
