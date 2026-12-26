@@ -156,10 +156,10 @@ return res.status(200).send(responseText);
       req.query?.seatalk_challenge;
 
     if (challenge !== undefined && challenge !== null) {
-      return res
-        .status(200)
-        .set("Content-Type", "text/plain; charset=utf-8")
-        .send(String(challenge));
+     return res
+  .status(200)
+  .set("Content-Type", "text/plain; charset=utf-8")
+  .end(responseText);
     }
 
     // Nhận sự kiện bình thường
