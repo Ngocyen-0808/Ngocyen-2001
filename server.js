@@ -120,7 +120,9 @@ app.get("/health", (req, res) => {
 app.post("/callback", (req, res) => {
   try {
     const body = parseRequestBody(req);
-
+console.log("CONTENT TYPE:", req.headers["content-type"]);
+console.log("RAW BODY:", req.body.toString("utf8"));
+console.log("PARSED BODY:", JSON.stringify(body));
     const eventType = body?.event_type;
 
     console.log("========== SEATALK CALLBACK ==========");
