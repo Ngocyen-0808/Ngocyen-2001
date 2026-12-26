@@ -4,11 +4,14 @@ import { chromium } from "playwright";
 
 const app = express();
 
+const RENDER_KEY = process.env.RENDER_KEY || "";
+
+let browserPromise = null;
+
 // ==================================================
-// 1. REQUEST BODY
+// 1. BODY PARSER
 // ==================================================
 
-// Đọc dữ liệu thô để hỗ trợ nhiều định dạng gửi đến Callback.
 app.use(
   express.raw({
     type: () => true,
@@ -16,11 +19,6 @@ app.use(
   })
 );
 
-const RENDER_KEY = process.env.RENDER_KEY || "";
-
-let browserPromise = null;
-
-// Chuyển body thành dữ liệu có thể đọc được.
 function parseRequestBody(req) {
   if (!Buffer.isBuffer(req.body)) {
     return req.body || {};
@@ -33,7 +31,6 @@ function parseRequestBody(req) {
 
   if (!raw) return {};
 
-  // JSON
   if (
     contentType.includes("application/json") ||
     contentType.includes("+json")
@@ -45,7 +42,6 @@ function parseRequestBody(req) {
     }
   }
 
-  // Form URL encoded
   if (
     contentType.includes("application/x-www-form-urlencoded")
   ) {
@@ -54,29 +50,18 @@ function parseRequestBody(req) {
     );
   }
 
-  // Văn bản thuần: thử đọc JSON trước.
   try {
     return JSON.parse(raw);
   } catch {
-    // Nếu là dạng key=value thì đọc như form.
-    if (raw.includes("=")) {
-      return Object.fromEntries(
-        new URLSearchParams(raw)
-      );
-    }
-
-    return raw;
+    return Object.fromEntries(
+      new URLSearchParams(raw)
+    );
   }
 }
 
-function getChallenge(req, body) {
-  return (
-    body?.seatalk_challenge ??
-    body?.event?.seatalk_challenge ??
-    body?.data?.seatalk_challenge ??
-    req.query?.seatalk_challenge
-  );
-}
+// ==================================================
+// 2. HELPER
+// ==================================================
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -92,66 +77,98 @@ function toSafeNumber(val, fallback = 0) {
   return Number.isFinite(num) ? num : fallback;
 }
 
+async function getBrowser() {
+  if (!browserPromise) {
+    browserPromise = chromium
+      .launch({
+        headless: true,
+        args: [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu"
+        ]
+      })
+      .catch((err) => {
+        browserPromise = null;
+        throw err;
+      });
+  }
+
+  const browser = await browserPromise;
+
+  if (!browser.isConnected()) {
+    browserPromise = null;
+    return getBrowser();
+  }
+
+  return browser;
+}
+
 // ==================================================
-// 2. HEALTH CHECK
+// 3. HEALTH CHECK
 // ==================================================
 
 app.get("/health", (req, res) => {
-  res.status(200).type("text/plain").send("ok");
+  return res.status(200).send("ok");
 });
 
 // ==================================================
-// 3. SEATALK CALLBACK
+// 4. SEATALK CALLBACK
 // ==================================================
 
 app.post("/callback", (req, res) => {
   try {
     const body = parseRequestBody(req);
 
+    const eventType = body?.event_type;
+
     console.log("========== SEATALK CALLBACK ==========");
-    console.log(
-      "Content-Type:",
-      req.headers["content-type"] || "unknown"
-    );
-    console.log(
-      "Query keys:",
-      Object.keys(req.query || {})
-    );
+    console.log("Event type:", eventType || "UNKNOWN");
 
-    console.log(
-      "Body keys:",
-      body && typeof body === "object"
-        ? Object.keys(body)
-        : []
-    );
+    // SeaTalk connection verification
+    if (eventType === "event_verification") {
+      const challenge = body?.event?.seatalk_challenge;
 
-    // SeaTalk connection verification.
-    const challenge = getChallenge(req, body);
+      if (challenge === undefined || challenge === null) {
+        console.error("Verification challenge missing");
 
-    if (challenge !== undefined && challenge !== null) {
-      const challengeText = String(challenge);
+        return res.status(400).type("text/plain").send("Missing challenge");
+      }
 
-      console.log("SeaTalk verification challenge received.");
-      console.log("Challenge length:", challengeText.length);
+      const responseText = String(challenge);
 
-      // Trả về nguyên giá trị Challenge, không JSON hóa.
+      console.log("Verification challenge received.");
+      console.log("Challenge length:", responseText.length);
+
       return res
         .status(200)
         .set("Content-Type", "text/plain; charset=utf-8")
-        .send(challengeText);
+        .send(responseText);
     }
 
-    // Chỉ ghi nhận cấu trúc sự kiện, chưa xử lý lệnh Bot.
-    const eventType =
-      body?.event_type ||
-      body?.event?.event_type ||
-      body?.event ||
-      body?.type ||
-      "UNKNOWN_EVENT";
+    // Hỗ trợ các trường hợp Challenge khác
+    const challenge =
+      body?.seatalk_challenge ??
+      body?.event?.seatalk_challenge ??
+      body?.data?.seatalk_challenge ??
+      req.query?.seatalk_challenge;
 
-    console.log("Event type:", eventType);
+    if (challenge !== undefined && challenge !== null) {
+      return res
+        .status(200)
+        .set("Content-Type", "text/plain; charset=utf-8")
+        .send(String(challenge));
+    }
 
-    console.log("========== END CALLBACK ==========");
+    // Nhận sự kiện bình thường
+    console.log(
+      "Event keys:",
+      Object.keys(body?.event || {})
+    );
+
+    console.log("Event received successfully.");
+    console.log("======================================");
 
     return res.status(200).json({
       success: true,
@@ -159,19 +176,18 @@ app.post("/callback", (req, res) => {
     });
 
   } catch (err) {
-    console.error("SeaTalk callback error:", err);
+    console.error("Callback error:", err);
 
     return res.status(500).type("text/plain").send("Internal Server Error");
   }
 });
 
 // ==================================================
-// 4. RENDER PICK PNG
+// 5. RENDER PICK PNG
 // ==================================================
 
 app.post("/render-pick-png", async (req, res) => {
 
-  // Kiểm tra mã bảo vệ Render.
   if (
     RENDER_KEY &&
     req.headers["x-render-key"] !== RENDER_KEY
@@ -184,12 +200,7 @@ app.post("/render-pick-png", async (req, res) => {
   let page = null;
 
   try {
-    const parsedBody = parseRequestBody(req);
-
-    const bodyData =
-      parsedBody && typeof parsedBody === "object"
-        ? parsedBody
-        : {};
+    const bodyData = parseRequestBody(req);
 
     const date = String(bodyData.date ?? "");
     const hour = toSafeNumber(bodyData.hour, 0);
@@ -203,7 +214,6 @@ app.post("/render-pick-png", async (req, res) => {
       ? bodyData.rows.slice(0, 300)
       : [];
 
-    // Sắp xếp số lượng giảm dần.
     const sorted = [...rawRows].sort(
       (a, b) =>
         toSafeNumber(b?.hourValue, 0) -
@@ -241,105 +251,101 @@ app.post("/render-pick-png", async (req, res) => {
 <head>
 <meta charset="utf-8" />
 <style>
-  * {
-    box-sizing: border-box;
-  }
+* { box-sizing: border-box; }
 
-  body {
-    margin: 0;
-    padding: 18px;
-    width: 780px;
-    font-family: "DejaVu Sans", Arial, sans-serif;
-    background: #fff;
-    color: #111827;
-  }
+body {
+  margin: 0;
+  padding: 18px;
+  width: 780px;
+  font-family: Arial, sans-serif;
+  background: #fff;
+  color: #111827;
+}
 
-  .title {
-    font-size: 20px;
-    font-weight: 700;
-    margin-bottom: 4px;
-  }
+.title {
+  font-size: 20px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
 
-  .meta {
-    font-size: 13px;
-    color: #374151;
-    margin-bottom: 12px;
-  }
+.meta {
+  font-size: 13px;
+  color: #374151;
+  margin-bottom: 12px;
+}
 
-  table {
-    border-collapse: collapse;
-    width: 100%;
-    font-size: 13px;
-    table-layout: fixed;
-  }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  table-layout: fixed;
+}
 
-  th, td {
-    border: 1px solid #d1d5db;
-    padding: 7px 10px;
-    text-align: center;
-    word-break: break-word;
-  }
+th, td {
+  border: 1px solid #d1d5db;
+  padding: 7px 10px;
+  text-align: center;
+  word-break: break-word;
+}
 
-  th {
-    background: #1f2937;
-    color: #fff;
-  }
+th {
+  background: #1f2937;
+  color: #fff;
+}
 
-  th:nth-child(1),
-  td:nth-child(1) {
-    width: 56px;
-  }
+th:nth-child(1), td:nth-child(1) {
+  width: 56px;
+}
 
-  th:nth-child(3),
-  td:nth-child(3) {
-    width: 90px;
-  }
+th:nth-child(3), td:nth-child(3) {
+  width: 90px;
+}
 
-  th:nth-child(4),
-  td:nth-child(4) {
-    width: 120px;
-  }
+th:nth-child(4), td:nth-child(4) {
+  width: 120px;
+}
 
-  td.left {
-    text-align: left;
-    font-weight: 600;
-  }
+td.left {
+  text-align: left;
+  font-weight: 600;
+}
 </style>
 </head>
 <body>
-  <div id="report">
-    <div class="title">
-      BÁO CÁO Prod PICK — KHUNG ${escapeHtml(hour)}h
-    </div>
+<div id="report">
 
-    <div class="meta">
-      Ngày: ${escapeHtml(date)}
-      | KPI: ${escapeHtml(targetProd)}
-      | Số HC có SL: ${sorted.length}
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th>#</th>
-          <th style="text-align:left;">Name</th>
-          <th>Tổng</th>
-          <th>Giờ ${escapeHtml(hour)}h</th>
-        </tr>
-      </thead>
-
-      <tbody>
-        ${
-          trHtml ||
-          `<tr><td colspan="4">Không có dữ liệu &gt; 0</td></tr>`
-        }
-      </tbody>
-    </table>
+  <div class="title">
+    BÁO CÁO Prod PICK — KHUNG ${escapeHtml(hour)}h
   </div>
+
+  <div class="meta">
+    Ngày: ${escapeHtml(date)}
+    | KPI: ${escapeHtml(targetProd)}
+    | Số HC có SL: ${sorted.length}
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th style="text-align:left;">Name</th>
+        <th>Tổng</th>
+        <th>Giờ ${escapeHtml(hour)}h</th>
+      </tr>
+    </thead>
+
+    <tbody>
+      ${
+        trHtml ||
+        `<tr><td colspan="4">Không có dữ liệu &gt; 0</td></tr>`
+      }
+    </tbody>
+  </table>
+
+</div>
 </body>
 </html>`;
 
-    // Khởi chạy trình duyệt.
     const browser = await getBrowser();
 
     page = await browser.newPage({
@@ -379,38 +385,6 @@ app.post("/render-pick-png", async (req, res) => {
     }
   }
 });
-
-// ==================================================
-// 5. BROWSER
-// ==================================================
-
-async function getBrowser() {
-  if (!browserPromise) {
-    browserPromise = chromium
-      .launch({
-        headless: true,
-        args: [
-          "--no-sandbox",
-          "--disable-setuid-sandbox",
-          "--disable-dev-shm-usage",
-          "--disable-gpu"
-        ]
-      })
-      .catch((err) => {
-        browserPromise = null;
-        throw err;
-      });
-  }
-
-  const browser = await browserPromise;
-
-  if (!browser.isConnected()) {
-    browserPromise = null;
-    return getBrowser();
-  }
-
-  return browser;
-}
 
 // ==================================================
 // 6. START SERVER
