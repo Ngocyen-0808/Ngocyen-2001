@@ -4,45 +4,95 @@ import { chromium } from "playwright";
 
 const app = express();
 
-// Lưu raw body để chuẩn bị xác thực chữ ký SeaTalk ở bước tiếp theo.
+// ==================================================
+// 1. REQUEST BODY
+// ==================================================
+
+// Đọc dữ liệu thô để hỗ trợ nhiều định dạng gửi đến Callback.
 app.use(
-  express.json({
-    limit: "2mb",
-    verify: (req, res, buf) => {
-      req.rawBody = buf.toString("utf8");
-    }
+  express.raw({
+    type: () => true,
+    limit: "2mb"
   })
 );
 
 const RENDER_KEY = process.env.RENDER_KEY || "";
+
 let browserPromise = null;
 
-async function getBrowser() {
-  if (!browserPromise) {
-    browserPromise = chromium
-      .launch({
-        headless: true,
-        args: [
-          "--no-sandbox",
-          "--disable-setuid-sandbox",
-          "--disable-dev-shm-usage",
-          "--disable-gpu"
-        ]
-      })
-      .catch((err) => {
-        browserPromise = null;
-        throw err;
-      });
+// Chuyển body thành dữ liệu có thể đọc được.
+function parseRequestBody(req) {
+  if (!Buffer.isBuffer(req.body)) {
+    return req.body || {};
   }
 
-  const browser = await browserPromise;
+  const raw = req.body.toString("utf8");
+  const contentType = String(
+    req.headers["content-type"] || ""
+  ).toLowerCase();
 
-  if (!browser.isConnected()) {
-    browserPromise = null;
-    return getBrowser();
+  if (!raw) return {};
+
+  // JSON
+  if (
+    contentType.includes("application/json") ||
+    contentType.includes("+json")
+  ) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
   }
 
-  return browser;
+  // Form URL encoded
+  if (
+    contentType.includes("application/x-www-form-urlencoded")
+  ) {
+    return Object.fromEntries(
+      new URLSearchParams(raw)
+    );
+  }
+
+  // Văn bản thuần: thử đọc JSON trước.
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // Nếu là dạng key=value thì đọc như form.
+    if (raw.includes("=")) {
+      return Object.fromEntries(
+        new URLSearchParams(raw)
+      );
+    }
+
+    return raw;
+  }
+}
+
+function getChallenge(req, body) {
+  if (
+    body &&
+    typeof body === "object" &&
+    body.seatalk_challenge !== undefined
+  ) {
+    return body.seatalk_challenge;
+  }
+
+  if (
+    body &&
+    typeof body === "object" &&
+    body.data &&
+    typeof body.data === "object" &&
+    body.data.seatalk_challenge !== undefined
+  ) {
+    return body.data.seatalk_challenge;
+  }
+
+  if (req.query?.seatalk_challenge !== undefined) {
+    return req.query.seatalk_challenge;
+  }
+
+  return undefined;
 }
 
 function escapeHtml(str) {
@@ -59,55 +109,67 @@ function toSafeNumber(val, fallback = 0) {
   return Number.isFinite(num) ? num : fallback;
 }
 
-// ========================================
-// 1. HEALTH CHECK
-// ========================================
+// ==================================================
+// 2. HEALTH CHECK
+// ==================================================
 
 app.get("/health", (req, res) => {
-  res.status(200).send("ok");
+  res.status(200).type("text/plain").send("ok");
 });
 
-// ========================================
-// 2. SEATALK CALLBACK
-// ========================================
+// ==================================================
+// 3. SEATALK CALLBACK
+// ==================================================
 
 app.post("/callback", (req, res) => {
   try {
-    const body = req.body || {};
+    const body = parseRequestBody(req);
 
-    // SeaTalk connection verification
-    const challenge =
-      body.seatalk_challenge ??
-      req.query.seatalk_challenge;
+    console.log("========== SEATALK CALLBACK ==========");
+    console.log(
+      "Content-Type:",
+      req.headers["content-type"] || "unknown"
+    );
+    console.log(
+      "Query keys:",
+      Object.keys(req.query || {})
+    );
 
-    if (challenge !== undefined && challenge !== null) {
-      console.log("SeaTalk callback verification received.");
-
-      return res
-        .status(200)
-        .type("text/plain")
-        .send(String(challenge));
-    }
-
-    // Record event structure for the next integration step.
-    const eventType =
-      body.event_type ||
-      body.event ||
-      body.type ||
-      "UNKNOWN_EVENT";
-
-    console.log("========== SEATALK EVENT ==========");
-    console.log("Event type:", eventType);
-    console.log("Top-level keys:", Object.keys(body));
-    console.log("Event keys:",
-      body.event && typeof body.event === "object"
-        ? Object.keys(body.event)
+    console.log(
+      "Body keys:",
+      body && typeof body === "object"
+        ? Object.keys(body)
         : []
     );
-    console.log("===================================");
 
-    // Acknowledge receipt only.
-    // Do not execute commands until signature verification is implemented.
+    // SeaTalk connection verification.
+    const challenge = getChallenge(req, body);
+
+    if (challenge !== undefined && challenge !== null) {
+      const challengeText = String(challenge);
+
+      console.log("SeaTalk verification challenge received.");
+      console.log("Challenge length:", challengeText.length);
+
+      // Trả về nguyên giá trị Challenge, không JSON hóa.
+      return res
+        .status(200)
+        .set("Content-Type", "text/plain; charset=utf-8")
+        .send(challengeText);
+    }
+
+    // Chỉ ghi nhận cấu trúc sự kiện, chưa xử lý lệnh Bot.
+    const eventType =
+      body?.event_type ||
+      body?.event?.event_type ||
+      body?.event ||
+      body?.type ||
+      "UNKNOWN_EVENT";
+
+    console.log("Event type:", eventType);
+
+    console.log("========== END CALLBACK ==========");
+
     return res.status(200).json({
       success: true,
       received: true
@@ -116,17 +178,17 @@ app.post("/callback", (req, res) => {
   } catch (err) {
     console.error("SeaTalk callback error:", err);
 
-    return res.status(500).json({
-      success: false
-    });
+    return res.status(500).type("text/plain").send("Internal Server Error");
   }
 });
 
-// ========================================
-// 3. RENDER PICK PNG
-// ========================================
+// ==================================================
+// 4. RENDER PICK PNG
+// ==================================================
 
 app.post("/render-pick-png", async (req, res) => {
+
+  // Kiểm tra mã bảo vệ Render.
   if (
     RENDER_KEY &&
     req.headers["x-render-key"] !== RENDER_KEY
@@ -139,9 +201,11 @@ app.post("/render-pick-png", async (req, res) => {
   let page = null;
 
   try {
+    const parsedBody = parseRequestBody(req);
+
     const bodyData =
-      req.body && typeof req.body === "object"
-        ? req.body
+      parsedBody && typeof parsedBody === "object"
+        ? parsedBody
         : {};
 
     const date = String(bodyData.date ?? "");
@@ -156,6 +220,7 @@ app.post("/render-pick-png", async (req, res) => {
       ? bodyData.rows.slice(0, 300)
       : [];
 
+    // Sắp xếp số lượng giảm dần.
     const sorted = [...rawRows].sort(
       (a, b) =>
         toSafeNumber(b?.hourValue, 0) -
@@ -291,6 +356,7 @@ app.post("/render-pick-png", async (req, res) => {
 </body>
 </html>`;
 
+    // Khởi chạy trình duyệt.
     const browser = await getBrowser();
 
     page = await browser.newPage({
@@ -315,12 +381,12 @@ app.post("/render-pick-png", async (req, res) => {
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
 
-    res.send(pngBuffer);
+    return res.send(pngBuffer);
 
   } catch (err) {
     console.error("Render error:", err);
 
-    res.status(500).json({
+    return res.status(500).json({
       error: err?.message || String(err)
     });
 
@@ -331,9 +397,41 @@ app.post("/render-pick-png", async (req, res) => {
   }
 });
 
-// ========================================
-// 4. START SERVER
-// ========================================
+// ==================================================
+// 5. BROWSER
+// ==================================================
+
+async function getBrowser() {
+  if (!browserPromise) {
+    browserPromise = chromium
+      .launch({
+        headless: true,
+        args: [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu"
+        ]
+      })
+      .catch((err) => {
+        browserPromise = null;
+        throw err;
+      });
+  }
+
+  const browser = await browserPromise;
+
+  if (!browser.isConnected()) {
+    browserPromise = null;
+    return getBrowser();
+  }
+
+  return browser;
+}
+
+// ==================================================
+// 6. START SERVER
+// ==================================================
 
 const port = process.env.PORT || 8080;
 
@@ -342,6 +440,8 @@ const server = app.listen(port, () => {
 });
 
 async function shutdown() {
+  console.log("Shutting down server...");
+
   server.close();
 
   if (browserPromise) {
