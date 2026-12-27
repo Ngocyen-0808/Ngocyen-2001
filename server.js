@@ -337,10 +337,9 @@ async function sendBotMessage(message, threadId = null) {
         "MESSAGE FOUND IN THREAD:",
         isInThread ? "YES" : "NO"
       );
-
-      if (!checkResponse.ok) {
-        console.log("THREAD CHECK RESPONSE:", checkText);
-      }
+      
+   console.log("THREAD CHECK RESPONSE:", checkText);
+      
     } catch (checkError) {
       console.error(
         "THREAD CHECK FAILED:",
