@@ -188,15 +188,9 @@ function getVietnamSixHourRange() {
     from_time,
     to_time,
     hourLabels,
-    startHour: Number(
-      formatVietnamHour(from_time)
-    )
+    startHour: Number(formatVietnamHour(from_time))
   };
 }
-
-// Lấy số liệu theo đúng giờ trong count_list.
-// WMS có thể trả danh sách theo giờ trong ngày
-// hoặc danh sách đã giới hạn theo khoảng truy vấn.
 
 function getCountForHour(
   countList,
@@ -336,8 +330,20 @@ async function getSeaTalkToken() {
 // 7. GỬI TIN NHẮN SEATALK
 // ==================================================
 
-async function sendBotMessage(message) {
+// threadId có giá trị thì gửi vào luồng.
+// Không có threadId thì gửi ra nhóm bình thường.
+
+async function sendBotMessage(message, threadId = "") {
   const token = await getSeaTalkToken();
+
+  const payload = {
+    group_id: SEATALK_GROUP_ID,
+    message
+  };
+
+  if (threadId) {
+    payload.thread_id = String(threadId);
+  }
 
   const response = await fetch(
     "https://openapi.seatalk.io/messaging/v2/group_chat",
@@ -347,10 +353,7 @@ async function sendBotMessage(message) {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${token}`
       },
-      body: JSON.stringify({
-        group_id: SEATALK_GROUP_ID,
-        message
-      })
+      body: JSON.stringify(payload)
     }
   );
 
@@ -369,29 +372,49 @@ async function sendBotMessage(message) {
   return result;
 }
 
-async function sendBotText(content) {
-  return sendBotMessage({
+// atAll chỉ dùng cho tin nhắn tự động ngoài thread.
+
+async function sendBotText(
+  content,
+  options = {}
+) {
+  const textMessage = {
     tag: "text",
     text: {
       format: 2,
       content: String(content)
     }
-  });
+  };
+
+  if (options.atAll) {
+    textMessage.text.at_all = true;
+  }
+
+  return sendBotMessage(
+    textMessage,
+    options.threadId || ""
+  );
 }
 
-async function sendBotImage(buffer) {
+async function sendBotImage(
+  buffer,
+  threadId = ""
+) {
   if (buffer.length > 3500000) {
     throw new Error(
       "Ảnh báo cáo quá lớn. Vui lòng giảm kích thước ảnh."
     );
   }
 
-  return sendBotMessage({
-    tag: "image",
-    image: {
-      content: buffer.toString("base64")
-    }
-  });
+  return sendBotMessage(
+    {
+      tag: "image",
+      image: {
+        content: buffer.toString("base64")
+      }
+    },
+    threadId
+  );
 }
 
 // ==================================================
@@ -431,6 +454,29 @@ function extractCommand(message) {
   );
 
   return command.trim();
+}
+
+// Tìm ID luồng hoặc ID tin nhắn gốc từ callback.
+// SeaTalk có thể trả các trường khác nhau tùy loại tin nhắn.
+
+function extractThreadId(event, message) {
+  const candidates = [
+    event?.thread_id,
+    event?.message?.thread_id,
+    message?.thread_id,
+    message?.root_message_id,
+    message?.message_id,
+    message?.id,
+    event?.message_id
+  ];
+
+  const found = candidates.find(value =>
+    value !== undefined &&
+    value !== null &&
+    String(value).trim() !== ""
+  );
+
+  return found ? String(found) : "";
 }
 
 app.post("/callback", (req, res) => {
@@ -494,8 +540,10 @@ app.post("/callback", (req, res) => {
   }
 
   const command = extractCommand(message);
+  const threadId = extractThreadId(event, message);
 
   console.log("Command:", command);
+  console.log("Detected thread/message ID:", threadId || "KHÔNG CÓ");
 
   if (!command) {
     return res.status(200).json({
@@ -519,7 +567,7 @@ app.post("/callback", (req, res) => {
     try {
       console.log("Bắt đầu tạo báo cáo:", command);
 
-      await sendPickReport(command);
+      await sendPickReport(command, threadId);
 
       console.log("Đã gửi báo cáo thành công.");
     } catch (error) {
@@ -528,7 +576,8 @@ app.post("/callback", (req, res) => {
       try {
         await sendBotText(
           "Không tạo được báo cáo PROD PICK.\nLỗi: " +
-          error.message
+          error.message,
+          { threadId }
         );
       } catch (sendError) {
         console.error(
@@ -702,11 +751,8 @@ async function getWmsProdPickData() {
         "Không rõ tên",
 
       email: person.staff_email || "",
-
       station: person.station_name || "",
-
       hourly,
-
       total,
 
       productivity: toSafeNumber(
@@ -751,7 +797,6 @@ async function getWmsProdPickData() {
 
     task_type: 40,
     task_name: "PROD PICK",
-
     target: WMS_TARGET,
 
     period: "6 giờ gần nhất",
@@ -791,8 +836,6 @@ async function getWmsProdPickOneHour(hourStart) {
     `${formatVietnamHour(fromTime)}:59`;
 
   const employees = result.allStaff.map(person => {
-    // Vì truy vấn chỉ lấy đúng một tiếng,
-    // sum_count là số lượng của khoảng giờ được hỏi.
     const hourCount = toSafeNumber(
       person.sum_count,
       0
@@ -805,16 +848,12 @@ async function getWmsProdPickOneHour(hourStart) {
         "Không rõ tên",
 
       email: person.staff_email || "",
-
       station: person.station_name || "",
 
       hourly: [hourCount],
-
       total: hourCount,
 
-      // Báo cáo một tiếng: sản lượng giờ được so với KPI 217.
       productivity: hourCount,
-
       manHour: toSafeNumber(person.man_hour),
 
       isAttainmentTargets: hourCount >= WMS_TARGET
@@ -841,7 +880,6 @@ async function getWmsProdPickOneHour(hourStart) {
 
     task_type: 40,
     task_name: "PROD PICK",
-
     target: WMS_TARGET,
 
     period: "1 giờ",
@@ -864,7 +902,7 @@ async function getWmsProdPickOneHour(hourStart) {
 }
 
 // ==================================================
-// 12. TẠO ẢNH BÁO CÁO
+// 12. TẠO ẢNH BÁO CÁO RÕ NÉT
 // ==================================================
 
 async function createPickReportImage(
@@ -878,34 +916,44 @@ async function createPickReportImage(
   let page = null;
 
   try {
+    const hourlyCount = report.hour_labels.length;
+
     const hourlyHeaders = report.hour_labels
       .map(hour => `<th>${escapeHtml(hour)}</th>`)
       .join("");
 
-    const hourlyCount = report.hour_labels.length;
-
     const rows = employees.map((person, index) => {
-      const pass =
+      const overallPass =
         person.productivity >= WMS_TARGET;
 
+      // Tô màu từng khung giờ theo KPI riêng của giờ đó.
       const hourlyCells = person.hourly
         .slice(0, hourlyCount)
-        .map(value =>
-          `<td>${formatNumber(value)}</td>`
-        )
+        .map(value => {
+          const hourValue = toSafeNumber(value);
+          const hourPass = hourValue >= WMS_TARGET;
+
+          return `
+            <td class="${hourPass ? "hour-pass" : "hour-fail"}">
+              ${formatNumber(hourValue)}
+            </td>
+          `;
+        })
         .join("");
 
       return `
         <tr>
-          <td>${index + 1}</td>
+          <td class="rank">${index + 1}</td>
 
           <td class="name">
             ${escapeHtml(person.name)}
           </td>
 
-          <td>${formatNumber(person.total)}</td>
+          <td class="total-cell">
+            ${formatNumber(person.total)}
+          </td>
 
-          <td class="${pass ? "pass" : "fail"}">
+          <td class="${overallPass ? "pass" : "fail"}">
             ${formatNumber(person.productivity)}
           </td>
 
@@ -939,53 +987,58 @@ async function createPickReportImage(
 
           body {
             margin: 0;
-            padding: 26px;
-            font-family: Arial, sans-serif;
-            background: #f1f5f9;
+            padding: 30px;
+            font-family: Arial, "Segoe UI", sans-serif;
+            background: #eef2f7;
             color: #111827;
           }
 
           .container {
-            background: white;
-            padding: 24px;
-            border-radius: 14px;
+            background: #ffffff;
+            padding: 30px;
+            border-radius: 16px;
           }
 
           .title {
-            font-size: 30px;
-            font-weight: 800;
-            margin-bottom: 12px;
+            font-size: 34px;
+            font-weight: 900;
+            margin-bottom: 14px;
             color: #111827;
+            letter-spacing: 0.3px;
           }
 
           .subtitle {
-            font-size: 16px;
+            font-size: 19px;
+            line-height: 1.5;
             margin-bottom: 10px;
-            color: #475569;
+            color: #334155;
+            font-weight: 600;
           }
 
           .summary {
             display: flex;
-            gap: 14px;
-            margin: 20px 0;
+            gap: 16px;
+            margin: 24px 0;
           }
 
           .summary-card {
             flex: 1;
-            padding: 15px;
-            border-radius: 10px;
+            padding: 20px;
+            border-radius: 12px;
             background: #f1f5f9;
+            border: 1px solid #dbe3ed;
           }
 
           .summary-label {
-            font-size: 13px;
-            color: #64748b;
-            margin-bottom: 7px;
+            font-size: 16px;
+            color: #475569;
+            margin-bottom: 9px;
+            font-weight: 700;
           }
 
           .summary-value {
-            font-size: 23px;
-            font-weight: 800;
+            font-size: 29px;
+            font-weight: 900;
           }
 
           .green {
@@ -1000,56 +1053,99 @@ async function createPickReportImage(
             border-collapse: collapse;
             width: 100%;
             table-layout: auto;
-            font-size: 14px;
+            font-size: 17px;
           }
 
           th, td {
             border: 1px solid #cbd5e1;
-            padding: 10px 8px;
+            padding: 13px 10px;
             text-align: center;
             white-space: nowrap;
           }
 
           th {
-            background: #1e293b;
-            color: white;
+            background: #172554;
+            color: #ffffff;
+            font-weight: 800;
+            font-size: 16px;
+          }
+
+          td {
             font-weight: 700;
+            color: #1e293b;
           }
 
           td.name {
             text-align: left;
-            font-weight: 700;
-            min-width: 190px;
+            font-weight: 800;
+            min-width: 210px;
+            white-space: normal;
           }
 
-          .pass {
-            background: #dcfce7;
-            color: #166534;
+          td.rank {
+            color: #64748b;
+          }
+
+          td.total-cell {
+            background: #f1f5f9;
+            font-weight: 900;
+          }
+
+          .pass,
+          .hour-pass {
+            background: #bbf7d0 !important;
+            color: #14532d !important;
+            font-weight: 900;
+          }
+
+          .fail,
+          .hour-fail {
+            background: #fecaca !important;
+            color: #991b1b !important;
+            font-weight: 900;
+          }
+
+          tbody tr:nth-child(even) td:not(.pass):not(.fail):not(.hour-pass):not(.hour-fail) {
+            background: #f8fafc;
+          }
+
+          .legend {
+            display: flex;
+            gap: 22px;
+            align-items: center;
+            margin-top: 20px;
+            font-size: 16px;
             font-weight: 800;
           }
 
-          .fail {
-            background: #fee2e2;
-            color: #991b1b;
-            font-weight: 800;
+          .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
           }
 
-          tbody tr:nth-child(even) {
-            background-color: #f8fafc;
+          .legend-color {
+            width: 22px;
+            height: 22px;
+            border-radius: 5px;
+            display: inline-block;
           }
 
-          tbody tr:nth-child(even) .pass {
-            background: #dcfce7;
+          .legend-green {
+            background: #bbf7d0;
+            border: 1px solid #16a34a;
           }
 
-          tbody tr:nth-child(even) .fail {
-            background: #fee2e2;
+          .legend-red {
+            background: #fecaca;
+            border: 1px solid #dc2626;
           }
 
           .footer {
-            margin-top: 18px;
-            font-size: 13px;
+            margin-top: 22px;
+            font-size: 15px;
             color: #64748b;
+            font-weight: 700;
           }
         </style>
       </head>
@@ -1129,10 +1225,21 @@ async function createPickReportImage(
             </tbody>
           </table>
 
+          <div class="legend">
+            <div class="legend-item">
+              <span class="legend-color legend-green"></span>
+              Đạt KPI (≥ ${WMS_TARGET})
+            </div>
+
+            <div class="legend-item">
+              <span class="legend-color legend-red"></span>
+              Chưa đạt KPI (< ${WMS_TARGET})
+            </div>
+          </div>
+
           <div class="footer">
             PROD PICK | ${escapeHtml(report.period)}
             | KPI ${WMS_TARGET}
-            | Xanh: đạt KPI | Đỏ: dưới KPI
           </div>
 
         </div>
@@ -1142,10 +1249,10 @@ async function createPickReportImage(
 
     page = await browser.newPage({
       viewport: {
-        width: isOneHour ? 1250 : 1700,
-        height: 1200
+        width: isOneHour ? 1500 : 1900,
+        height: 1400
       },
-      deviceScaleFactor: 1
+      deviceScaleFactor: 2
     });
 
     page.setDefaultTimeout(30000);
@@ -1179,7 +1286,7 @@ async function createPickReportImage(
 // 13. GỬI BÁO CÁO THỦ CÔNG KHI ĐƯỢC @
 // ==================================================
 
-async function sendPickReport(command) {
+async function sendPickReport(command, threadId = "") {
   const report = await getWmsProdPickData();
 
   let employees = [...report.employees];
@@ -1218,7 +1325,8 @@ async function sendPickReport(command) {
     if (employees.length === 0) {
       await sendBotText(
         `Không tìm thấy nhân viên "${command}".\n` +
-        `Bạn kiểm tra lại tên và thử lại nhé.`
+        `Bạn kiểm tra lại tên và thử lại nhé.`,
+        { threadId }
       );
       return;
     }
@@ -1233,7 +1341,8 @@ async function sendPickReport(command) {
 
       await sendBotText(
         `Có nhiều nhân viên trùng từ khóa "${command}".\n` +
-        `Bạn nhập tên đầy đủ nhé:\n${names}`
+        `Bạn nhập tên đầy đủ nhé:\n${names}`,
+        { threadId }
       );
 
       return;
@@ -1253,7 +1362,7 @@ async function sendPickReport(command) {
     !isTeam
   );
 
-  await sendBotImage(image);
+  await sendBotImage(image, threadId);
 }
 
 // ==================================================
@@ -1262,7 +1371,6 @@ async function sendPickReport(command) {
 
 async function sendScheduledHourlyReport() {
   if (scheduledReportRunning) {
-    console.log("Báo cáo tự động đang chạy, bỏ qua lượt này.");
     return;
   }
 
@@ -1312,6 +1420,16 @@ async function sendScheduledHourlyReport() {
       false
     );
 
+    // Gửi tin nhắn @all riêng trước ảnh.
+    // @all không gửi trong thread reply.
+    await sendBotText(
+      `📢 BÁO CÁO PROD PICK ${previousHourLabel}\n` +
+      `Mọi người vui lòng kiểm tra sản lượng khung giờ vừa qua nhé.\n` +
+      `KPI: ${WMS_TARGET} sản phẩm/giờ.`,
+      { atAll: true }
+    );
+
+    // Sau đó gửi ảnh báo cáo đúng một khung giờ.
     await sendBotImage(image);
 
     console.log(
@@ -1344,6 +1462,7 @@ async function sendScheduledHourlyReport() {
 
 // Kiểm tra mỗi 10 giây.
 // Không cần mở laptop hoặc trình duyệt.
+
 if (AUTO_REPORT_ENABLED) {
   console.log(
     "Đã bật lịch báo cáo tự động: phút thứ 05 mỗi giờ."
@@ -1439,7 +1558,7 @@ app.get("/wms-pick-report", async (req, res) => {
         productivity: person.productivity,
 
         status:
-          person.productivity >= WMS_TARGET
+          toSafeNumber(person.hourly[selectedHour]) >= WMS_TARGET
             ? "PASS"
             : "BELOW_TARGET"
       })).sort(
@@ -1526,43 +1645,43 @@ app.post("/render-pick-png", async (req, res) => {
         <style>
           body {
             margin: 0;
-            padding: 20px;
+            padding: 25px;
             font-family: Arial, sans-serif;
-            width: 780px;
+            width: 900px;
             color: #111827;
           }
 
           h2 {
-            font-size: 22px;
+            font-size: 28px;
           }
 
           table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 13px;
+            font-size: 17px;
           }
 
           th, td {
             border: 1px solid #d1d5db;
-            padding: 8px;
+            padding: 12px;
             text-align: center;
           }
 
           th {
-            background: #1f2937;
+            background: #172554;
             color: white;
           }
 
           .pass {
-            background: #dcfce7;
-            color: #166534;
-            font-weight: bold;
+            background: #bbf7d0;
+            color: #14532d;
+            font-weight: 900;
           }
 
           .fail {
-            background: #fee2e2;
+            background: #fecaca;
             color: #991b1b;
-            font-weight: bold;
+            font-weight: 900;
           }
         </style>
       </head>
@@ -1601,9 +1720,10 @@ app.post("/render-pick-png", async (req, res) => {
 
     page = await browser.newPage({
       viewport: {
-        width: 820,
-        height: 1000
-      }
+        width: 940,
+        height: 1100
+      },
+      deviceScaleFactor: 2
     });
 
     await page.setContent(html, {
@@ -1612,7 +1732,8 @@ app.post("/render-pick-png", async (req, res) => {
 
     const image = await page.locator("body").screenshot({
       type: "png",
-      fullPage: true
+      fullPage: true,
+      animations: "disabled"
     });
 
     res.setHeader("Content-Type", "image/png");
