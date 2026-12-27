@@ -419,7 +419,7 @@ app.post("/callback", (req, res) => {
   const eventType = body?.event_type;
   console.log("========== SEATALK CALLBACK ==========");
   console.log("Event:", eventType);
-
+console.log("FULL CALLBACK:", JSON.stringify(body));
   // SeaTalk callback URL verification.
   if (eventType === "event_verification") {
     const challenge = body?.event?.seatalk_challenge;
