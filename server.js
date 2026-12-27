@@ -337,9 +337,7 @@ async function sendBotImage(buffer, threadId = null) {
 function extractCommand(message) {
   const text = String(message?.text?.plain_text || "").trim();
   const mentions = message?.text?.mentioned_list || [];
-console.log("MESSAGE ID:", message.message_id);
-console.log("MESSAGE THREAD ID:", message.thread_id);
-console.log("SELECTED THREAD ID:", replyThreadId);
+
   let command = text;
 
   for (const mention of mentions) {
@@ -353,7 +351,6 @@ console.log("SELECTED THREAD ID:", replyThreadId);
   command = command.replace(/^@?Prod\s+Picker\s*/i, "");
   return command.trim();
 }
-
 app.post("/callback", (req, res) => {
   const startedAt = Date.now();
   let body;
@@ -397,15 +394,13 @@ app.post("/callback", (req, res) => {
     return res.status(200).json({ success: true, duplicate: true });
   }
 
-  const command = extractCommand(message);
+ const command = extractCommand(message);
 
-  // SeaTalk để thread_id rỗng khi người dùng nhắc bot ở tin nhắn gốc.
-  // Khi đó message_id của tin nhắn gốc chính là thread_id cần dùng để trả lời.
-  const replyThreadId = message.thread_id || message.message_id || null;
+const replyThreadId = message.thread_id || message.message_id || null;
 
-  console.log("Group:", event.group_id);
-  console.log("Message:", message.text?.plain_text);
-  console.log("Command:", command);
+console.log("MESSAGE ID:", message.message_id);
+console.log("MESSAGE THREAD ID:", message.thread_id || "(rỗng)");
+console.log("SELECTED THREAD ID:", replyThreadId || "(không có)");
   console.log("Reply Thread ID:", replyThreadId || "(không có)");
 
   res.status(200).json({ success: true, received: true });
