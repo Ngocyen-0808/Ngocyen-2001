@@ -271,63 +271,85 @@ async function getSeaTalkToken() {
 // 7. SEND SEATALK MESSAGE / IMAGE
 // ==================================================
 
+
 async function sendBotMessage(message, threadId = null) {
   const token = await getSeaTalkToken();
 
-const payload = {
-  group_id: SEATALK_GROUP_ID,
-  message
-};
-
-// Có thread_id thì gửi trả lời trong thread.
-// Báo cáo tự động không truyền threadId nên gửi ngoài thread.
-if (threadId) payload.thread_id = threadId;
-
-console.log("SEATALK SEND THREAD ID:", payload.thread_id || "(không có)");
-
-const response = await fetch("https://openapi.seatalk.io/messaging/v2/group_chat", {
-  method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`
-    },
-    body: JSON.stringify(payload)
-  });
-
-  const result = await response.json();
-console.log("SEATALK SEND RESPONSE:", JSON.stringify(result));
-  if (!response.ok || Number(result.code) !== 0) {
-    throw new Error("Bot gửi tin thất bại: " + JSON.stringify(result));
-  }
-    return result;
-}
-
-async function sendBotText(content, threadId = null, atAll = false) {
-  const text = {
-    format: 2,
-    content: String(content)
+  const payload = {
+    group_id: SEATALK_GROUP_ID,
+    message
   };
 
-  if (atAll) text.at_all = true;
-
-  return sendBotMessage({
-    tag: "text",
-    text
-  }, threadId);
-}
-
-async function sendBotImage(buffer, threadId = null) {
-  if (!Buffer.isBuffer(buffer)) throw new Error("Dữ liệu ảnh không hợp lệ.");
-  if (buffer.length > 3500000) {
-    throw new Error("Ảnh báo cáo quá lớn. Vui lòng giảm kích thước ảnh.");
+  if (threadId) {
+    payload.thread_id = threadId;
   }
 
-  return sendBotMessage({
-    tag: "image",
-    image: {
-      content: buffer.toString("base64")
+  console.log("========== SEATALK SEND ==========");
+  console.log("THREAD ID:", threadId || "(gửi ngoài nhóm)");
+
+  const response = await fetch(
+    "https://openapi.seatalk.io/messaging/v2/group_chat",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${token}`
+      },
+      body: JSON.stringify(payload)
     }
-  }, threadId);
+  );
+
+  const result = await response.json();
+
+  console.log("SEND HTTP STATUS:", response.status);
+  console.log("SEND RESPONSE:", JSON.stringify(result));
+
+  if (!response.ok || Number(result.code) !== 0) {
+    throw new Error(
+      "Bot gửi tin thất bại: " + JSON.stringify(result)
+    );
+  }
+
+  // Kiểm tra tin nhắn có thực sự nằm trong Thread không
+  if (threadId && result.message_id) {
+    try {
+      const checkUrl =
+        "https://openapi.seatalk.io/messaging/v2/group_chat/get_thread_by_thread_id" +
+        `?group_id=${encodeURIComponent(SEATALK_GROUP_ID)}` +
+        `&thread_id=${encodeURIComponent(threadId)}`;
+
+      const checkResponse = await fetch(checkUrl, {
+        method: "GET",
+        headers: {
+          "Authorization": `Bearer ${token}`
+        }
+      });
+
+      const checkText = await checkResponse.text();
+
+      const isInThread = checkText.includes(result.message_id);
+
+      console.log("========== THREAD CHECK ==========");
+      console.log("CHECK HTTP STATUS:", checkResponse.status);
+      console.log("THREAD ID:", threadId);
+      console.log("SENT MESSAGE ID:", result.message_id);
+      console.log(
+        "MESSAGE FOUND IN THREAD:",
+        isInThread ? "YES" : "NO"
+      );
+
+      if (!checkResponse.ok) {
+        console.log("THREAD CHECK RESPONSE:", checkText);
+      }
+    } catch (checkError) {
+      console.error(
+        "THREAD CHECK FAILED:",
+        checkError.message
+      );
+    }
+  }
+
+  return result;
 }
 
 // ==================================================
