@@ -178,7 +178,6 @@ function getLastActiveHourIndex(hourly) {
 
 function isDuplicateMessage(messageId) {
   if (!messageId) return false;
-
   const now = Date.now();
   for (const [id, timestamp] of processedMessageIds.entries()) {
     if (now - timestamp > 10 * 60 * 1000) processedMessageIds.delete(id);
@@ -566,19 +565,24 @@ async function getWmsProdPickData() {
   };
 }
 
-// ==================================================
-// 11. BUILD PREVIOUS COMPLETED ONE-HOUR REPORT
-// ==================================================
 
-async function getWmsProdPickOneHour(hourRange = getPreviousCompletedHourRange()) {
+ // ==================================================
+ // 11. BUILD PREVIOUS COMPLETED ONE-HOUR REPORT
+ // ==================================================
+
+async function getWmsProdPickOneHour(
+  hourRange = getPreviousCompletedHourRange()
+) {
   const { allStaff, total } = await getWmsDataByRange(
     hourRange.from_time,
     hourRange.to_time
   );
 
   const employees = allStaff.map(person => {
-    // Truy vấn đúng một giờ; sum_count là tổng sản lượng của chính khung giờ đó.
+    // WMS đang được truy vấn đúng một giờ.
+    // sum_count là tổng sản lượng trong khung giờ đó.
     const hourCount = toSafeNumber(person.sum_count);
+
     return {
       name: person.local_staff_name || person.staff_name || "Không rõ tên",
       email: person.staff_email || "",
@@ -587,21 +591,56 @@ async function getWmsProdPickOneHour(hourRange = getPreviousCompletedHourRange()
       total: hourCount,
       productivity: hourCount,
       manHour: toSafeNumber(person.man_hour)
-      title = `BÁO CÁO PROD PICK - ${employees[0].name}`;
-  }
+    };
+  });
 
-  console.log(`Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`);
+  // Sắp xếp sản lượng từ cao xuống thấp.
+  employees.sort((a, b) => b.productivity - a.productivity);
 
-  const image = await createPickReportImage(
-    employees,
-    report,
-    title,
-    !isTeam
-  );
+  // Tính tổng sản lượng toàn đội.
+  const teamHourly = [
+    employees.reduce((sum, person) => sum + person.total, 0)
+  ];
 
-  await sendBotImage(image, threadId);
+  const teamTotal = teamHourly[0];
+
+  // Đếm số nhân viên đạt và chưa đạt KPI.
+  const achieved = employees.filter(
+    person => person.productivity >= WMS_TARGET
+  ).length;
+
+  const belowTarget = employees.length - achieved;
+
+  return {
+    success: true,
+
+    date: new Date().toLocaleDateString("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh"
+    }),
+
+    task_type: 40,
+    task_name: "PROD PICK",
+    target: WMS_TARGET,
+
+    period: "Giờ hoàn tất gần nhất",
+
+    hour_labels: hourRange.hourLabels,
+
+    from_time: hourRange.from_time,
+    to_time: hourRange.to_time,
+
+    total_staff: total,
+    received_staff: employees.length,
+
+    team_total: teamTotal,
+    team_hourly: teamHourly,
+
+    achieved_staff: achieved,
+    below_target_staff: belowTarget,
+
+    employees
+  };
 }
-
 // ==================================================
 // 12. CREATE REPORT PNG
 // ==================================================
