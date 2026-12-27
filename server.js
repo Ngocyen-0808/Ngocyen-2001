@@ -383,7 +383,7 @@ app.post("/callback", (req, res) => {
 
   const event = body?.event || {};
   const message = event.message || {};
-
+console.log("RAW SEATALK MESSAGE:", JSON.stringify(message));
   if (event.group_id !== SEATALK_GROUP_ID) {
     return res.status(200).json({ success: true, ignored: true });
   }
