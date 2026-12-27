@@ -274,17 +274,19 @@ async function getSeaTalkToken() {
 async function sendBotMessage(message, threadId = null) {
   const token = await getSeaTalkToken();
 
-  const payload = {
-    group_id: SEATALK_GROUP_ID,
-    message
-  };
+const payload = {
+  group_id: SEATALK_GROUP_ID,
+  message
+};
 
-  // Có thread_id thì gửi trả lời trong thread.
-  // Báo cáo tự động không truyền threadId nên gửi ngoài thread.
-  if (threadId) payload.thread_id = threadId;
+// Có thread_id thì gửi trả lời trong thread.
+// Báo cáo tự động không truyền threadId nên gửi ngoài thread.
+if (threadId) payload.thread_id = threadId;
 
-  const response = await fetch("https://openapi.seatalk.io/messaging/v2/group_chat", {
-    method: "POST",
+console.log("SEATALK SEND THREAD ID:", payload.thread_id || "(không có)");
+
+const response = await fetch("https://openapi.seatalk.io/messaging/v2/group_chat", {
+  method: "POST",
     headers: {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${token}`
@@ -335,7 +337,9 @@ async function sendBotImage(buffer, threadId = null) {
 function extractCommand(message) {
   const text = String(message?.text?.plain_text || "").trim();
   const mentions = message?.text?.mentioned_list || [];
-
+console.log("MESSAGE ID:", message.message_id);
+console.log("MESSAGE THREAD ID:", message.thread_id);
+console.log("SELECTED THREAD ID:", replyThreadId);
   let command = text;
 
   for (const mention of mentions) {
