@@ -978,15 +978,14 @@ async function sendPickReport(command, threadId = null) {
   }
 
   console.log(`Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`);
+// Thử gửi chữ vào Thread trước
+await sendBotText(
+  "KIỂM TRA GỬI TIN VÀO THREAD - PROD PICK",
+  threadId
+);
 
-  const image = await createPickReportImage(
-    employees,
-    report,
-    title,
-    !isTeam
-  );
-
-  await sendBotImage(image, threadId);
+// Sau đó gửi ảnh báo cáo
+await sendBotImage(image, threadId);
 }
 
 // ==================================================
