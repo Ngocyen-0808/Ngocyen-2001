@@ -352,6 +352,39 @@ async function sendBotMessage(message, threadId = null) {
   return result;
 }
 
+async function sendBotText(content, threadId = null, atAll = false) {
+  const text = {
+    format: 2,
+    content: String(content)
+  };
+
+  if (atAll) {
+    text.at_all = true;
+  }
+
+  return sendBotMessage({
+    tag: "text",
+    text
+  }, threadId);
+}
+
+async function sendBotImage(buffer, threadId = null) {
+  if (!Buffer.isBuffer(buffer)) {
+    throw new Error("Dữ liệu ảnh không hợp lệ.");
+  }
+
+  if (buffer.length > 3500000) {
+    throw new Error("Ảnh báo cáo quá lớn.");
+  }
+
+  return sendBotMessage({
+    tag: "image",
+    image: {
+      content: buffer.toString("base64")
+    }
+  }, threadId);
+}
+
 // ==================================================
 // 8. CALLBACK COMMAND PARSER
 // ==================================================
