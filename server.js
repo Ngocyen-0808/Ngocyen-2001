@@ -295,7 +295,7 @@ const response = await fetch("https://openapi.seatalk.io/messaging/v2/group_chat
   });
 
   const result = await response.json();
-
+console.log("SEATALK SEND RESPONSE:", JSON.stringify(result));
   if (!response.ok || Number(result.code) !== 0) {
     throw new Error("Bot gửi tin thất bại: " + JSON.stringify(result));
   }
