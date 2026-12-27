@@ -528,7 +528,7 @@ app.post("/callback", (req, res) => {
 
   const event = body?.event || {};
   const message = event.message || {};
-
+console.log("FULL CALLBACK EVENT:", JSON.stringify(event, null, 2));
   console.log("Group:", event.group_id);
   console.log("Message:", message.text?.plain_text);
 
