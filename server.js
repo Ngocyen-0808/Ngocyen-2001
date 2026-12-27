@@ -213,15 +213,15 @@ app.post("/callback", (req, res) => {
     return res.status(200).json(responseData);
   }
 
-  // Các event SeaTalk khác
-  console.log(
-    "Event keys:",
-    Object.keys(body?.event || {})
-  );
+// Các event SeaTalk khác
+const event = body?.event || {};
 
-  console.log("Event received successfully.");
-  console.log("======================================");
+console.log("Event keys:", Object.keys(event));
+console.log("GROUP ID:", event.group_id);
+console.log("MESSAGE BODY:", JSON.stringify(event.message, null, 2));
 
+console.log("Event received successfully.");
+console.log("======================================");
   return res.status(200).json({
     success: true,
     received: true
