@@ -587,44 +587,21 @@ async function getWmsProdPickOneHour(hourRange = getPreviousCompletedHourRange()
       total: hourCount,
       productivity: hourCount,
       manHour: toSafeNumber(person.man_hour)
-    };
-  });
+      title = `BÁO CÁO PROD PICK - ${employees[0].name}`;
+  }
 
-  employees.sort((a, b) => b.productivity - a.productivity);
+  console.log(`Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`);
 
-  const teamTotal = employees.reduce((sum, person) => sum + person.total, 0);
-  const achieved = employees.filter(person => person.productivity >= WMS_TARGET).length;
+  const image = await createPickReportImage(
+    employees,
+    report,
+    title,
+    !isTeam
+  );
 
-  return {
-    success: true,
-    date: new Date().toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }),
-    task_type: 40,
-    task_name: "PROD PICK",
-    target: WMS_TARGET,
-    period: "1 giờ",
-    hour_labels: hourRange.hourLabels,
-    from_time: hourRange.from_time,
-    to_time: hourRange.to_time,
-    total_staff: total,
-    received_staff: employees.length,
-    team_total: teamTotal,
-    team_hourly: [teamTotal],
-    achieved_staff: achieved,
-    below_target_staff: employees.length - achieved,
-    employees
-  };
+  await sendBotImage(image, threadId);
 }
-    if (employees.length > 1) {
-      const names = employees.slice(0, 15)
-        .map((person, index) => `${index + 1}. ${person.name}`)
-        .join("\n");
 
-      await sendBotText(
-        `Có nhiều nhân viên trùng từ khóa "${command}".\nBạn nhập tên đầy đủ nhé:\n${names}`,
-        threadId
-      );
-      return;
-    }
 // ==================================================
 // 12. CREATE REPORT PNG
 // ==================================================
@@ -638,7 +615,6 @@ async function createPickReportImage(employees, report, title, individual = fals
     const hourlyHeaders = hourLabels
       .map(hour => `<th>${escapeHtml(hour)}</th>`)
       .join("");
-
     const rows = employees.map((person, index) => {
       const lastActiveIndex = getLastActiveHourIndex(person.hourly || []);
 
