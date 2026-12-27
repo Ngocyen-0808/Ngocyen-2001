@@ -412,6 +412,180 @@ td.left {
   }
 });
 
+
+// ==================================================
+// WMS PROD PICK - LẤY DỮ LIỆU 4 TRANG
+// ==================================================
+
+const WMS_API =
+  "https://wms.shopee.vn/mgmt/api/wms_pc/forward_wms_be/api/v2/openapi/mgmt/workspace/pc/data_wms__warehouse_operation_whs__outbound_productivity_info_ri";
+
+function getVietnamDayRange() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+
+  const get = (type) => parts.find(p => p.type === type).value;
+  const day = `${get("year")}-${get("month")}-${get("day")}`;
+
+  return {
+    from_time: Math.floor(new Date(`${day}T00:00:00+07:00`).getTime() / 1000),
+    to_time: Math.floor(new Date(`${day}T23:59:59+07:00`).getTime() / 1000)
+  };
+}
+
+function normalizeHourlyCounts(countList) {
+  const hours = Array(24).fill(0);
+
+  if (!Array.isArray(countList)) return hours;
+
+  for (let i = 0; i < countList.length; i++) {
+    const item = countList[i];
+
+    if (typeof item === "number") {
+      hours[i] = item;
+      continue;
+    }
+
+    if (item && typeof item === "object") {
+      const hour = Number(item.time_index);
+      const value = Number(item.sum_count ?? item.count ?? 0);
+
+      if (Number.isInteger(hour) && hour >= 0 && hour < 24) {
+        hours[hour] = value;
+      } else if (i >= 0 && i < 24) {
+        hours[i] = value;
+      }
+    }
+  }
+
+  return hours;
+}
+
+async function getWmsProdPickData(staffEmail = "") {
+  const cookie = process.env.WMS_COOKIE;
+  const csrf = process.env.WMS_CSRF_TOKEN;
+  const userEmail = process.env.WMS_USER_EMAIL;
+
+  if (!cookie || !csrf || !userEmail) {
+    throw new Error(
+      "Thiếu WMS_COOKIE, WMS_CSRF_TOKEN hoặc WMS_USER_EMAIL trong Render Environment."
+    );
+  }
+
+  const timeRange = getVietnamDayRange();
+  let allStaff = [];
+  let total = 0;
+  let page = 1;
+
+  while (true) {
+    const payload = {
+      ...timeRange,
+      task_type: 40,
+      dim_type: "individual",
+      query_column: "item_count",
+      time_interval: 3600,
+      staff_email: staffEmail,
+      department_id_list: "",
+      order_by_column_key: "",
+      order_type: "desc",
+      pageno: page,
+      count: 20,
+      user_email: userEmail
+    };
+
+    const response = await fetch(WMS_API, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cookie": cookie,
+        "x-csrftoken": csrf
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+      throw new Error(`WMS HTTP ${response.status} ở trang ${page}`);
+    }
+
+    const result = await response.json();
+
+    if (result.retcode !== 0) {
+      throw new Error(
+        `WMS trả lỗi retcode ${result.retcode}: ${JSON.stringify(result).slice(0, 500)}`
+      );
+    }
+
+    const data = result.data || {};
+    const staffList = Array.isArray(data.list) ? data.list : [];
+
+    total = Number(data.total || total);
+    allStaff.push(...staffList);
+
+    if (staffList.length === 0 || allStaff.length >= total) {
+      break;
+    }
+
+    page++;
+
+    if (page > 10) {
+      throw new Error("Dừng phân trang để tránh gọi API vô hạn.");
+    }
+  }
+
+  const employees = allStaff.map(person => ({
+    name: person.local_staff_name || person.staff_name || "Không rõ tên",
+    email: person.staff_email || "",
+    station: person.station_name || "",
+    hourly: normalizeHourlyCounts(person.count_list),
+    total: Number(person.sum_count || 0),
+    productivity: Number(person.productivity || 0),
+    manHour: Number(person.man_hour || 0)
+  }));
+
+  return {
+    date: new Date().toLocaleDateString("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh"
+    }),
+    task_type: 40,
+    total_staff: total,
+    received_staff: employees.length,
+    employees
+  };
+}
+
+// ==================================================
+// API KIỂM TRA DỮ LIỆU PROD PICK
+// ==================================================
+
+app.get("/wms-pick-report", async (req, res) => {
+  try {
+    const staffEmail = String(req.query.email || "").trim();
+    const staffName = String(req.query.name || "").trim().toLowerCase();
+
+    const report = await getWmsProdPickData(staffEmail);
+
+    if (staffName) {
+      report.employees = report.employees.filter(person =>
+        person.name.toLowerCase().includes(staffName)
+      );
+    }
+
+    res.json({
+      success: true,
+      ...report
+    });
+  } catch (error) {
+    console.error("WMS PROD PICK ERROR:", error.message);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
 // ==================================================
 // 6. START SERVER
 // ==================================================
