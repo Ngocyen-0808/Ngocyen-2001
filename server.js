@@ -978,14 +978,23 @@ async function sendPickReport(command, threadId = null) {
   }
 
   console.log(`Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`);
-// Thử gửi chữ vào Thread trước
-await sendBotText(
-  "KIỂM TRA GỬI TIN VÀO THREAD - PROD PICK",
-  threadId
-);
 
-// Sau đó gửi ảnh báo cáo
-await sendBotImage(image, threadId);
+  // Tạo ảnh báo cáo trước khi gửi.
+  const image = await createPickReportImage(
+    employees,
+    report,
+    title,
+    !isTeam
+  );
+
+  // Tin nhắn kiểm tra tạm thời để xác định SeaTalk có đưa chữ vào Thread không.
+  await sendBotText(
+    "KIỂM TRA GỬI TIN VÀO THREAD - PROD PICK",
+    threadId
+  );
+
+  // Gửi ảnh báo cáo.
+  await sendBotImage(image, threadId);
 }
 
 // ==================================================
