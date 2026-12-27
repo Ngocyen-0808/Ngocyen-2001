@@ -1,4 +1,3 @@
-
 import express from "express";
 import { chromium } from "playwright";
 
@@ -14,9 +13,8 @@ const RENDER_KEY = process.env.RENDER_KEY || "";
 const WMS_TARGET = 217;
 const WMS_PAGE_SIZE = 20;
 const REPORT_HOURS = 6;
-
-const AUTO_REPORT_ENABLED =
-  process.env.AUTO_REPORT_ENABLED !== "false";
+const AUTO_REPORT_ENABLED = process.env.AUTO_REPORT_ENABLED !== "false";
+const AUTO_REPORT_CHECK_MS = 15000;
 
 const SEATALK_GROUP_ID = "OTQ1NDAwMzQ5Njk5";
 
@@ -26,9 +24,8 @@ const WMS_API =
 let browserPromise = null;
 let seatalkToken = "";
 let seatalkTokenExpiry = 0;
-
 let lastScheduledReportKey = "";
-let scheduledReportRunning = false;
+const processedMessageIds = new Map();
 
 // ==================================================
 // 2. BODY PARSER
@@ -37,26 +34,19 @@ let scheduledReportRunning = false;
 app.use(
   express.raw({
     type: () => true,
-    limit: "2mb"
+    limit: "5mb"
   })
 );
 
 function parseRequestBody(req) {
-  if (!Buffer.isBuffer(req.body)) {
-    return req.body || {};
-  }
+  if (!Buffer.isBuffer(req.body)) return req.body || {};
 
   const raw = req.body.toString("utf8");
-  const contentType = String(
-    req.headers["content-type"] || ""
-  ).toLowerCase();
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
 
   if (!raw) return {};
 
-  if (
-    contentType.includes("application/json") ||
-    contentType.includes("+json")
-  ) {
+  if (contentType.includes("application/json") || contentType.includes("+json")) {
     try {
       return JSON.parse(raw);
     } catch {
@@ -76,7 +66,7 @@ function parseRequestBody(req) {
 }
 
 // ==================================================
-// 3. HELPERS
+// 3. COMMON HELPERS
 // ==================================================
 
 function escapeHtml(value) {
@@ -113,131 +103,94 @@ function getVietnamParts(date = new Date()) {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
     hourCycle: "h23"
   }).formatToParts(date);
 
-  const get = type =>
-    Number(parts.find(part => part.type === type).value);
+  const get = type => Number(parts.find(part => part.type === type).value);
 
   return {
     year: get("year"),
     month: get("month"),
     day: get("day"),
     hour: get("hour"),
-    minute: get("minute"),
-    second: get("second")
+    minute: get("minute")
   };
 }
 
-function vietnamHourToEpoch(parts) {
+function vietnamHourStartUnix(date = new Date()) {
+  const p = getVietnamParts(date);
   return Math.floor(
-    Date.UTC(
-      parts.year,
-      parts.month - 1,
-      parts.day,
-      parts.hour
-    ) / 1000 - 7 * 3600
+    Date.UTC(p.year, p.month - 1, p.day, p.hour) / 1000 - 7 * 3600
   );
 }
 
-function formatVietnamHour(timestamp) {
+function formatVietnamHour(unixSeconds) {
   return new Intl.DateTimeFormat("vi-VN", {
     timeZone: "Asia/Ho_Chi_Minh",
     hour: "2-digit",
     hourCycle: "h23"
-  }).format(new Date(timestamp * 1000));
-}
-
-function formatVietnamDate(timestamp) {
-  return new Intl.DateTimeFormat("vi-VN", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric"
-  }).format(new Date(timestamp * 1000));
+  }).format(new Date(unixSeconds * 1000));
 }
 
 function getVietnamSixHourRange() {
   const now = new Date();
-  const parts = getVietnamParts(now);
-
-  const currentHourStart = vietnamHourToEpoch(parts);
-
-  const from_time =
-    currentHourStart - (REPORT_HOURS - 1) * 3600;
-
+  const currentHourStart = vietnamHourStartUnix(now);
+  const from_time = currentHourStart - (REPORT_HOURS - 1) * 3600;
   const to_time = Math.floor(now.getTime() / 1000);
 
   const hourLabels = [];
-
   for (let i = 0; i < REPORT_HOURS; i++) {
-    const timestamp = from_time + i * 3600;
-
-    hourLabels.push(
-      `${formatVietnamHour(timestamp)}:00`
-    );
+    hourLabels.push(`${formatVietnamHour(from_time + i * 3600)}:00`);
   }
+
+  return { from_time, to_time, hourLabels };
+}
+
+function getPreviousCompletedHourRange(date = new Date()) {
+  const currentHourStart = vietnamHourStartUnix(date);
+  const from_time = currentHourStart - 3600;
+  const to_time = currentHourStart - 1;
 
   return {
     from_time,
     to_time,
-    hourLabels,
-    startHour: Number(formatVietnamHour(from_time))
+    hourLabels: [`${formatVietnamHour(from_time)}:00`],
+    hourStart: from_time
   };
 }
 
-function getCountForHour(
-  countList,
-  targetHour,
-  relativeIndex,
-  fallback = 0
-) {
-  if (!Array.isArray(countList) || countList.length === 0) {
-    return toSafeNumber(fallback);
+function normalizeHourlyCounts(countList, expectedLength = REPORT_HOURS) {
+  const hours = Array(expectedLength).fill(0);
+  if (!Array.isArray(countList)) return hours;
+
+  for (let i = 0; i < Math.min(countList.length, expectedLength); i++) {
+    hours[i] = toSafeNumber(countList[i]);
   }
-
-  if (countList.length >= 24) {
-    return toSafeNumber(countList[targetHour], fallback);
-  }
-
-  if (countList.length === 23) {
-    if (targetHour < 23) {
-      return toSafeNumber(countList[targetHour], fallback);
-    }
-
-    return toSafeNumber(fallback);
-  }
-
-  if (countList.length === REPORT_HOURS) {
-    return toSafeNumber(countList[relativeIndex], fallback);
-  }
-
-  if (countList.length === 1) {
-    return toSafeNumber(countList[0], fallback);
-  }
-
-  return toSafeNumber(
-    countList[relativeIndex],
-    fallback
-  );
+  return hours;
 }
-
-// Tìm giờ cuối cùng nhân viên có sản lượng.
-// Các giờ 0 ở giữa vẫn được giữ lại.
 
 function getLastActiveHourIndex(hourly) {
   for (let i = hourly.length - 1; i >= 0; i--) {
-    if (toSafeNumber(hourly[i]) > 0) {
-      return i;
-    }
+    if (toSafeNumber(hourly[i]) > 0) return i;
   }
-
   return -1;
 }
 
+function isDuplicateMessage(messageId) {
+  if (!messageId) return false;
+
+  const now = Date.now();
+  for (const [id, timestamp] of processedMessageIds.entries()) {
+    if (now - timestamp > 10 * 60 * 1000) processedMessageIds.delete(id);
+  }
+
+  if (processedMessageIds.has(messageId)) return true;
+  processedMessageIds.set(messageId, now);
+  return false;
+}
+
 // ==================================================
-// 4. PLAYWRIGHT
+// 4. PLAYWRIGHT BROWSER
 // ==================================================
 
 async function getBrowser() {
@@ -279,10 +232,7 @@ app.get("/health", (req, res) => {
 // ==================================================
 
 async function getSeaTalkToken() {
-  if (
-    seatalkToken &&
-    Date.now() < seatalkTokenExpiry
-  ) {
+  if (seatalkToken && Date.now() < seatalkTokenExpiry) {
     return seatalkToken;
   }
 
@@ -290,300 +240,199 @@ async function getSeaTalkToken() {
   const appSecret = process.env.SEATALK_APP_SECRET;
 
   if (!appId || !appSecret) {
-    throw new Error(
-      "Thiếu SEATALK_APP_ID hoặc SEATALK_APP_SECRET."
-    );
+    throw new Error("Thiếu SEATALK_APP_ID hoặc SEATALK_APP_SECRET trong Render.");
   }
 
-  const response = await fetch(
-    "https://openapi.seatalk.io/auth/app_access_token",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        app_id: appId,
-        app_secret: appSecret
-      })
-    }
-  );
+  const response = await fetch("https://openapi.seatalk.io/auth/app_access_token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      app_id: appId,
+      app_secret: appSecret
+    })
+  });
 
   const data = await response.json();
 
-  if (
-    !response.ok ||
-    Number(data.code) !== 0 ||
-    !data.app_access_token
-  ) {
-    throw new Error(
-      "SeaTalk lấy Access Token thất bại: " +
-      JSON.stringify(data)
-    );
+  if (!response.ok || Number(data.code) !== 0 || !data.app_access_token) {
+    throw new Error("SeaTalk lấy Access Token thất bại: " + JSON.stringify(data));
   }
 
   seatalkToken = data.app_access_token;
-
   const expireSeconds = toSafeNumber(data.expire, 0);
-
   seatalkTokenExpiry = expireSeconds > 0
     ? expireSeconds * 1000 - 60000
     : Date.now() + 7000 * 1000;
 
   console.log("SeaTalk Access Token đã sẵn sàng.");
-
   return seatalkToken;
 }
 
 // ==================================================
-// 7. GỬI TIN NHẮN SEATALK
+// 7. SEND SEATALK MESSAGE / IMAGE
 // ==================================================
 
-// threadId có giá trị: gửi vào luồng.
-// threadId rỗng: gửi ngoài luồng.
-// atAll chỉ sử dụng cho tin nhắn tự động ngoài luồng.
-
-async function sendBotMessage(message, options = {}) {
+async function sendBotMessage(message, threadId = null) {
   const token = await getSeaTalkToken();
 
   const payload = {
-    group_id: options.groupId || SEATALK_GROUP_ID,
+    group_id: SEATALK_GROUP_ID,
     message
   };
 
-  if (options.threadId) {
-    payload.thread_id = options.threadId;
-  }
+  // Có thread_id thì gửi trả lời trong thread.
+  // Báo cáo tự động không truyền threadId nên gửi ngoài thread.
+  if (threadId) payload.thread_id = threadId;
 
-  const response = await fetch(
-    "https://openapi.seatalk.io/messaging/v2/group_chat",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${token}`
-      },
-      body: JSON.stringify(payload)
-    }
-  );
+  const response = await fetch("https://openapi.seatalk.io/messaging/v2/group_chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${token}`
+    },
+    body: JSON.stringify(payload)
+  });
 
   const result = await response.json();
 
-  if (
-    !response.ok ||
-    Number(result.code) !== 0
-  ) {
-    throw new Error(
-      "Bot gửi tin thất bại: " +
-      JSON.stringify(result)
-    );
+  if (!response.ok || Number(result.code) !== 0) {
+    throw new Error("Bot gửi tin thất bại: " + JSON.stringify(result));
   }
-
-  return result;
+    return result;
 }
 
-async function sendBotText(content, options = {}) {
-  const textMessage = {
+async function sendBotText(content, threadId = null, atAll = false) {
+  const text = {
     format: 2,
     content: String(content)
   };
 
-  if (options.atAll) {
-    textMessage.at_all = true;
-  }
+  if (atAll) text.at_all = true;
 
-  return sendBotMessage(
-    {
-      tag: "text",
-      text: textMessage
-    },
-    options
-  );
+  return sendBotMessage({
+    tag: "text",
+    text
+  }, threadId);
 }
 
-async function sendBotImage(buffer, options = {}) {
+async function sendBotImage(buffer, threadId = null) {
+  if (!Buffer.isBuffer(buffer)) throw new Error("Dữ liệu ảnh không hợp lệ.");
   if (buffer.length > 3500000) {
-    throw new Error(
-      "Ảnh báo cáo quá lớn. Vui lòng giảm kích thước ảnh."
-    );
+    throw new Error("Ảnh báo cáo quá lớn. Vui lòng giảm kích thước ảnh.");
   }
 
-  return sendBotMessage(
-    {
-      tag: "image",
-      image: {
-        content: buffer.toString("base64")
-      }
-    },
-    options
-  );
+  return sendBotMessage({
+    tag: "image",
+    image: {
+      content: buffer.toString("base64")
+    }
+  }, threadId);
 }
 
 // ==================================================
-// 8. SEATALK CALLBACK
+// 8. CALLBACK COMMAND PARSER
 // ==================================================
 
 function extractCommand(message) {
-  const text = String(
-    message?.text?.plain_text || ""
-  ).trim();
-
+  const text = String(message?.text?.plain_text || "").trim();
   const mentions = message?.text?.mentioned_list || [];
 
   let command = text;
 
   for (const mention of mentions) {
-    const username = String(
-      mention.username || ""
-    ).trim();
-
+    const username = String(mention.username || "").trim();
     if (!username) continue;
 
-    const escaped = username.replace(
-      /[.*+?^${}()|[\]\\]/g,
-      "\\$&"
-    );
-
-    command = command.replace(
-      new RegExp(`@?${escaped}`, "i"),
-      ""
-    );
+    const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    command = command.replace(new RegExp(`@?${escaped}`, "i"), "");
   }
 
-  command = command.replace(
-    /^@?Prod\s+Picker\s*/i,
-    ""
-  );
-
+  command = command.replace(/^@?Prod\s+Picker\s*/i, "");
   return command.trim();
 }
 
 app.post("/callback", (req, res) => {
   const startedAt = Date.now();
-
   let body;
 
   try {
     body = parseRequestBody(req);
   } catch (error) {
     console.error("Callback parse error:", error.message);
-
-    return res.status(400).json({
-      error: "Invalid request body"
-    });
+    return res.status(400).json({ error: "Invalid request body" });
   }
 
   const eventType = body?.event_type;
-
   console.log("========== SEATALK CALLBACK ==========");
   console.log("Event:", eventType);
 
+  // SeaTalk callback URL verification.
   if (eventType === "event_verification") {
     const challenge = body?.event?.seatalk_challenge;
 
-    if (
-      typeof challenge !== "string" ||
-      !challenge
-    ) {
-      return res.status(400).json({
-        error: "Missing seatalk_challenge"
-      });
+    if (typeof challenge !== "string" || !challenge) {
+      return res.status(400).json({ error: "Missing seatalk_challenge" });
     }
 
-    return res.status(200).json({
-      seatalk_challenge: challenge
-    });
+    return res.status(200).json({ seatalk_challenge: challenge });
   }
 
-  if (
-    eventType !==
-    "new_mentioned_message_received_from_group_chat"
-  ) {
-    return res.status(200).json({
-      success: true,
-      ignored: true
-    });
+  if (eventType !== "new_mentioned_message_received_from_group_chat") {
+    return res.status(200).json({ success: true, ignored: true });
   }
 
   const event = body?.event || {};
   const message = event.message || {};
 
-  console.log(
-    "FULL CALLBACK EVENT:",
-    JSON.stringify(event, null, 2)
-  );
-
-  console.log("Group:", event.group_id);
-  console.log("Message:", message.text?.plain_text);
-
   if (event.group_id !== SEATALK_GROUP_ID) {
-    return res.status(200).json({
-      success: true,
-      ignored: true
-    });
+    return res.status(200).json({ success: true, ignored: true });
+  }
+
+  const messageId = String(message.message_id || "");
+  if (isDuplicateMessage(messageId)) {
+    console.log("Bỏ qua callback trùng:", messageId);
+    return res.status(200).json({ success: true, duplicate: true });
   }
 
   const command = extractCommand(message);
 
-  // Nếu tin nhắn đang ở trong thread thì dùng thread_id.
-  // Nếu là tin nhắn gốc thì dùng message_id để mở thread trả lời.
+  // SeaTalk để thread_id rỗng khi người dùng nhắc bot ở tin nhắn gốc.
+  // Khi đó message_id của tin nhắn gốc chính là thread_id cần dùng để trả lời.
+  const replyThreadId = message.thread_id || message.message_id || null;
 
-  const replyThreadId =
-    message.thread_id || message.message_id || "";
-
+  console.log("Group:", event.group_id);
+  console.log("Message:", message.text?.plain_text);
   console.log("Command:", command);
-  console.log("Reply Thread ID:", replyThreadId);
+  console.log("Reply Thread ID:", replyThreadId || "(không có)");
 
-  if (!command) {
-    return res.status(200).json({
-      success: true,
-      received: true
-    });
-  }
+  res.status(200).json({ success: true, received: true });
 
-  res.status(200).json({
-    success: true,
-    received: true
-  });
+  console.log("Callback response:", Date.now() - startedAt, "ms");
 
-  console.log(
-    "Callback response:",
-    Date.now() - startedAt,
-    "ms"
-  );
+  if (!command) return;
 
   setImmediate(async () => {
     try {
       console.log("Bắt đầu tạo báo cáo:", command);
-
-      await sendPickReport(command, {
-        threadId: replyThreadId
-      });
-
+      await sendPickReport(command, replyThreadId);
       console.log("Đã gửi báo cáo thành công.");
     } catch (error) {
       console.error("PROD PICK BOT ERROR:", error);
 
       try {
         await sendBotText(
-          "Không tạo được báo cáo PROD PICK.\nLỗi: " +
-          error.message,
-          {
-            threadId: replyThreadId
-          }
+          "Không tạo được báo cáo PROD PICK.\nLỗi: " + error.message,
+          replyThreadId
         );
       } catch (sendError) {
-        console.error(
-          "Không gửi được thông báo lỗi:",
-          sendError.message
-        );
+        console.error("Không gửi được thông báo lỗi:", sendError.message);
       }
     }
   });
 });
 
 // ==================================================
-// 9. WMS - LẤY DỮ LIỆU THEO KHOẢNG THỜI GIAN
+// 9. WMS FETCH
 // ==================================================
 
 async function getWmsDataByRange(fromTime, toTime) {
@@ -592,15 +441,12 @@ async function getWmsDataByRange(fromTime, toTime) {
   const userEmail = process.env.WMS_USER_EMAIL;
 
   if (!cookie || !csrf || !userEmail) {
-    throw new Error(
-      "Thiếu WMS_COOKIE, WMS_CSRF_TOKEN hoặc WMS_USER_EMAIL trong Render."
-    );
+    throw new Error("Thiếu WMS_COOKIE, WMS_CSRF_TOKEN hoặc WMS_USER_EMAIL trong Render.");
   }
 
   let allStaff = [];
   let total = 0;
   let page = 1;
-
   const seenEmails = new Set();
 
   while (true) {
@@ -620,9 +466,7 @@ async function getWmsDataByRange(fromTime, toTime) {
       user_email: userEmail
     };
 
-    console.log(
-      `WMS PROD PICK: trang ${page}; ${fromTime} -> ${toTime}`
-    );
+    console.log(`WMS PROD PICK: đang lấy trang ${page}`);
 
     const response = await fetch(WMS_API, {
       method: "POST",
@@ -632,339 +476,189 @@ async function getWmsDataByRange(fromTime, toTime) {
         "cookie": cookie,
         "x-csrftoken": csrf,
         "origin": "https://wms.ssc.shopee.vn",
-        "referer":
-          "https://wms.ssc.shopee.vn/mgmt/dashboard/wmsmgmtpc/outbound/productivity"
+        "referer": "https://wms.ssc.shopee.vn/mgmt/dashboard/wmsmgmtpc/outbound/productivity"
       },
       body: JSON.stringify(payload)
     });
 
     if (!response.ok) {
-      throw new Error(
-        `WMS HTTP ${response.status}, trang ${page}.`
-      );
+      throw new Error(`WMS HTTP ${response.status}, trang ${page}.`);
     }
 
     const result = await response.json();
 
     if (Number(result?.retcode) !== 0) {
-      throw new Error(
-        "WMS trả lỗi: " +
-        (result?.message || JSON.stringify(result))
-      );
+      throw new Error("WMS trả lỗi: " + (result?.message || JSON.stringify(result)));
     }
 
     const data = result?.data || {};
-
-    const staffList = Array.isArray(data.list)
-      ? data.list
-      : [];
-
+    const staffList = Array.isArray(data.list) ? data.list : [];
     total = toSafeNumber(data.total, total);
 
     for (const person of staffList) {
-      const email = String(
-        person?.staff_email || ""
-      ).toLowerCase();
-
-      if (email && seenEmails.has(email)) {
-        continue;
-      }
-
-      if (email) {
-        seenEmails.add(email);
-      }
-
+      const email = String(person?.staff_email || "").toLowerCase();
+      if (email && seenEmails.has(email)) continue;
+      if (email) seenEmails.add(email);
       allStaff.push(person);
     }
 
-    console.log(
-      `Trang ${page}: ${staffList.length} nhân viên; đã lấy ${allStaff.length}/${total}`
-    );
+    console.log(`Trang ${page}: ${staffList.length} nhân viên; đã lấy ${allStaff.length}/${total}`);
 
-    if (
-      staffList.length === 0 ||
-      (total > 0 && allStaff.length >= total)
-    ) {
-      break;
-    }
+    if (staffList.length === 0 || (total > 0 && allStaff.length >= total)) break;
 
     page++;
-
-    if (page > 20) {
-      throw new Error(
-        "Số trang WMS vượt giới hạn an toàn."
-      );
-    }
+    if (page > 20) throw new Error("Số trang WMS vượt giới hạn an toàn.");
   }
 
-  return {
-    allStaff,
-    total
-  };
+  return { allStaff, total };
 }
 
 // ==================================================
-// 10. BÁO CÁO THỦ CÔNG - 6 TIẾNG
+// 10. BUILD MANUAL 6-HOUR REPORT
 // ==================================================
 
 async function getWmsProdPickData() {
   const timeRange = getVietnamSixHourRange();
-
-  const result = await getWmsDataByRange(
+  const { allStaff, total } = await getWmsDataByRange(
     timeRange.from_time,
     timeRange.to_time
   );
 
-  const employees = result.allStaff.map(person => {
-    const hourly = [];
+  const employees = allStaff.map(person => ({
+    name: person.local_staff_name || person.staff_name || "Không rõ tên",
+    email: person.staff_email || "",
+    station: person.station_name || "",
+    hourly: normalizeHourlyCounts(person.count_list, REPORT_HOURS),
+    total: toSafeNumber(person.sum_count),
+    productivity: toSafeNumber(person.productivity),
+    manHour: toSafeNumber(person.man_hour)
+  }));
 
-    for (let i = 0; i < REPORT_HOURS; i++) {
-      const targetHour =
-        (timeRange.startHour + i) % 24;
-
-      hourly.push(
-        getCountForHour(
-          person.count_list,
-          targetHour,
-          i,
-          0
-        )
-      );
-    }
-
-    const total = hourly.reduce(
-      (sum, value) => sum + value,
-      0
-    );
-
-    return {
-      name:
-        person.local_staff_name ||
-        person.staff_name ||
-        "Không rõ tên",
-
-      email: person.staff_email || "",
-
-      station: person.station_name || "",
-
-      hourly,
-
-      total,
-
-      productivity: toSafeNumber(
-        person.productivity
-      ),
-
-      manHour: toSafeNumber(person.man_hour),
-
-      isAttainmentTargets:
-        toSafeNumber(person.productivity) >= WMS_TARGET
-    };
-  });
-
-  employees.sort(
-    (a, b) => b.productivity - a.productivity
-  );
+  employees.sort((a, b) => b.productivity - a.productivity);
 
   const teamHourly = Array(REPORT_HOURS).fill(0);
-
   for (const person of employees) {
     for (let hour = 0; hour < REPORT_HOURS; hour++) {
       teamHourly[hour] += person.hourly[hour];
     }
   }
 
-  const teamTotal = teamHourly.reduce(
-    (sum, value) => sum + value,
-    0
-  );
-
-  const achieved = employees.filter(
-    person => person.productivity >= WMS_TARGET
-  ).length;
+  const teamTotal = employees.reduce((sum, person) => sum + person.total, 0);
+  const achieved = employees.filter(person => person.productivity >= WMS_TARGET).length;
 
   return {
     success: true,
-
-    date: new Date().toLocaleDateString(
-      "vi-VN",
-      { timeZone: "Asia/Ho_Chi_Minh" }
-    ),
-
+    date: new Date().toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }),
     task_type: 40,
     task_name: "PROD PICK",
-
     target: WMS_TARGET,
-
     period: "6 giờ gần nhất",
     hour_labels: timeRange.hourLabels,
-
     from_time: timeRange.from_time,
     to_time: timeRange.to_time,
-
-    total_staff: result.total,
+    total_staff: total,
     received_staff: employees.length,
-
     team_total: teamTotal,
     team_hourly: teamHourly,
-
     achieved_staff: achieved,
     below_target_staff: employees.length - achieved,
-
     employees
   };
 }
 
 // ==================================================
-// 11. BÁO CÁO TỰ ĐỘNG - 1 TIẾNG VỪA KẾT THÚC
+// 11. BUILD PREVIOUS COMPLETED ONE-HOUR REPORT
 // ==================================================
 
-async function getWmsProdPickOneHour(hourStart) {
-  const fromTime = hourStart;
-  const toTime = hourStart + 3599;
-
-  const result = await getWmsDataByRange(
-    fromTime,
-    toTime
+async function getWmsProdPickOneHour(hourRange = getPreviousCompletedHourRange()) {
+  const { allStaff, total } = await getWmsDataByRange(
+    hourRange.from_time,
+    hourRange.to_time
   );
 
-  const hourLabel =
-    `${formatVietnamHour(fromTime)}:00–` +
-    `${formatVietnamHour(fromTime)}:59`;
-
-  const employees = result.allStaff.map(person => {
-    const hourCount = toSafeNumber(
-      person.sum_count,
-      0
-    );
-
+  const employees = allStaff.map(person => {
+    // Truy vấn đúng một giờ; sum_count là tổng sản lượng của chính khung giờ đó.
+    const hourCount = toSafeNumber(person.sum_count);
     return {
-      name:
-        person.local_staff_name ||
-        person.staff_name ||
-        "Không rõ tên",
-
+      name: person.local_staff_name || person.staff_name || "Không rõ tên",
       email: person.staff_email || "",
-
       station: person.station_name || "",
-
       hourly: [hourCount],
-
       total: hourCount,
-
       productivity: hourCount,
-
-      manHour: toSafeNumber(person.man_hour),
-
-      isAttainmentTargets: hourCount >= WMS_TARGET
+      manHour: toSafeNumber(person.man_hour)
     };
   });
 
-  employees.sort(
-    (a, b) => b.productivity - a.productivity
-  );
+  employees.sort((a, b) => b.productivity - a.productivity);
 
-  const teamTotal = employees.reduce(
-    (sum, person) => sum + person.total,
-    0
-  );
-
-  const achieved = employees.filter(
-    person => person.productivity >= WMS_TARGET
-  ).length;
+  const teamTotal = employees.reduce((sum, person) => sum + person.total, 0);
+  const achieved = employees.filter(person => person.productivity >= WMS_TARGET).length;
 
   return {
     success: true,
-
-    date: formatVietnamDate(fromTime),
-
+    date: new Date().toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }),
     task_type: 40,
     task_name: "PROD PICK",
-
     target: WMS_TARGET,
-
     period: "1 giờ",
-    hour_labels: [hourLabel],
-
-    from_time: fromTime,
-    to_time: toTime,
-
-    total_staff: result.total,
+    hour_labels: hourRange.hourLabels,
+    from_time: hourRange.from_time,
+    to_time: hourRange.to_time,
+    total_staff: total,
     received_staff: employees.length,
-
     team_total: teamTotal,
     team_hourly: [teamTotal],
-
     achieved_staff: achieved,
     below_target_staff: employees.length - achieved,
-
     employees
   };
 }
+    if (employees.length > 1) {
+      const names = employees.slice(0, 15)
+        .map((person, index) => `${index + 1}. ${person.name}`)
+        .join("\n");
 
+      await sendBotText(
+        `Có nhiều nhân viên trùng từ khóa "${command}".\nBạn nhập tên đầy đủ nhé:\n${names}`,
+        threadId
+      );
+      return;
+    }
 // ==================================================
-// 12. TẠO ẢNH BÁO CÁO RÕ NÉT
+// 12. CREATE REPORT PNG
 // ==================================================
 
-async function createPickReportImage(
-  employees,
-  report,
-  title,
-  individual = false
-) {
+async function createPickReportImage(employees, report, title, individual = false) {
   const browser = await getBrowser();
-
   let page = null;
 
   try {
-    const hourlyCount = report.hour_labels.length;
-
-    const hourlyHeaders = report.hour_labels
+    const hourLabels = Array.isArray(report.hour_labels) ? report.hour_labels : [];
+    const hourlyHeaders = hourLabels
       .map(hour => `<th>${escapeHtml(hour)}</th>`)
       .join("");
 
     const rows = employees.map((person, index) => {
-      const pass =
-        person.productivity >= WMS_TARGET;
+      const lastActiveIndex = getLastActiveHourIndex(person.hourly || []);
 
-      const lastActive = getLastActiveHourIndex(
-        person.hourly.slice(0, hourlyCount)
-      );
+      const hourlyCells = hourLabels.map((_, hourIndex) => {
+        const value = toSafeNumber(person.hourly?.[hourIndex]);
 
-      let hourlyCells = "";
+        if (hourIndex > lastActiveIndex) return `<td class="empty"></td>`;
 
-      for (let i = 0; i < hourlyCount; i++) {
-        const value = toSafeNumber(person.hourly[i]);
+        const cellClass = value >= WMS_TARGET ? "pass" : "fail";
+        return `<td class="${cellClass}">${formatNumber(value)}</td>`;
+      }).join("");
 
-        // Không hiển thị các giờ sau giờ cuối cùng có sản lượng.
-        if (i > lastActive) {
-          hourlyCells += `<td class="empty"></td>`;
-          continue;
-        }
-
-        const hourPass = value >= WMS_TARGET;
-
-        hourlyCells += `
-          <td class="${hourPass ? "pass" : "fail"}">
-            ${formatNumber(value)}
-          </td>
-        `;
-      }
+      const prodClass = person.productivity >= WMS_TARGET ? "pass" : "fail";
 
       return `
         <tr>
           <td>${index + 1}</td>
-
-          <td class="name">
-            ${escapeHtml(person.name)}
-          </td>
-
-          <td>${formatNumber(person.total)}</td>
-
-          <td class="${pass ? "pass" : "fail"}">
-            ${formatNumber(person.productivity)}
-          </td>
-
+          <td class="name">${escapeHtml(person.name)}</td>
+          <td class="total">${formatNumber(person.total)}</td>
+          <td class="${prodClass}">${formatNumber(person.productivity)}</td>
           ${hourlyCells}
         </tr>
       `;
@@ -972,228 +666,141 @@ async function createPickReportImage(
 
     const subtitle = individual
       ? `Nhân viên: ${employees[0]?.name || ""}`
-      : `Tổng nhân viên: ${report.received_staff}
-         | Đạt KPI: ${report.achieved_staff}
-         | Chưa đạt: ${report.below_target_staff}`;
+      : `Tổng nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`;
 
-    const isOneHour = hourlyCount === 1;
-
-    const periodTitle = isOneHour
-      ? `Khung giờ: ${report.hour_labels[0]}`
-      : "Thời gian: 6 giờ gần nhất";
+    const period = report.period || "6 giờ gần nhất";
+    const summaryTotal = individual ? employees[0]?.total : report.team_total;
+    const achievedCount = individual
+      ? (employees[0]?.productivity >= WMS_TARGET ? 1 : 0)
+      : report.achieved_staff;
+    const belowCount = individual
+      ? (employees[0]?.productivity < WMS_TARGET ? 1 : 0)
+      : report.below_target_staff;
 
     const html = `
       <!doctype html>
       <html>
       <head>
         <meta charset="utf-8">
-
         <style>
-          * {
-            box-sizing: border-box;
-          }
-
+          * { box-sizing: border-box; }
           body {
             margin: 0;
             padding: 28px;
-            font-family: Arial, sans-serif;
+            font-family: Arial, "Noto Sans", sans-serif;
             background: #eef2f7;
             color: #111827;
           }
-
           .container {
             background: #ffffff;
-            padding: 28px;
-            border-radius: 16px;
+            padding: 26px;
+            border-radius: 14px;
           }
-
           .title {
-            font-size: 34px;
+            font-size: 32px;
             font-weight: 800;
             margin-bottom: 14px;
             color: #111827;
           }
-
           .subtitle {
-            font-size: 18px;
+            font-size: 17px;
             margin-bottom: 10px;
             color: #475569;
-            font-weight: 600;
+            line-height: 1.45;
           }
-
           .summary {
             display: flex;
-            gap: 16px;
-            margin: 22px 0;
+            gap: 14px;
+            margin: 20px 0;
           }
-
           .summary-card {
             flex: 1;
-            padding: 18px;
-            border-radius: 12px;
+            padding: 16px;
+            border-radius: 10px;
             background: #f1f5f9;
           }
-
           .summary-label {
-            font-size: 15px;
+            font-size: 14px;
             color: #64748b;
-            margin-bottom: 8px;
+            margin-bottom: 7px;
           }
-
           .summary-value {
-            font-size: 28px;
+            font-size: 25px;
             font-weight: 800;
           }
-
-          .green {
-            color: #15803d;
-          }
-
-          .red {
-            color: #dc2626;
-          }
-
+          .green { color: #15803d; }
+          .red { color: #dc2626; }
           table {
             border-collapse: collapse;
             width: 100%;
             table-layout: auto;
-            font-size: 16px;
+            font-size: 15px;
           }
-
           th, td {
             border: 1px solid #cbd5e1;
-            padding: 12px 10px;
+            padding: 11px 9px;
             text-align: center;
             white-space: nowrap;
           }
-
           th {
             background: #1e293b;
-            color: white;
-            font-size: 15px;
+            color: #ffffff;
             font-weight: 800;
+            font-size: 14px;
           }
-
           td.name {
             text-align: left;
             font-weight: 700;
-            min-width: 210px;
+            min-width: 205px;
           }
-
+          td.total { font-weight: 800; }
           .pass {
-            background: #bbf7d0 !important;
-            color: #14532d !important;
+            background: #dcfce7 !important;
+            color: #166534;
             font-weight: 800;
           }
-
           .fail {
-            background: #fecaca !important;
-            color: #991b1b !important;
+            background: #fee2e2 !important;
+            color: #991b1b;
             font-weight: 800;
           }
-
           .empty {
-            background: #f1f5f9 !important;
+            background: #f8fafc;
+            color: transparent;
           }
-
-          tbody tr:nth-child(even) {
-            background-color: #f8fafc;
+          tbody tr:nth-child(even) td:not(.pass):not(.fail) {
+            background: #f8fafc;
           }
-
           .footer {
-            margin-top: 20px;
-            font-size: 15px;
+            margin-top: 18px;
+            font-size: 14px;
             color: #64748b;
-            font-weight: 600;
-          }
-
-          .legend {
-            display: flex;
-            gap: 20px;
-            margin: 16px 0;
-            font-size: 15px;
-            font-weight: 700;
-          }
-
-          .legend span {
-            padding: 8px 14px;
-            border-radius: 7px;
-          }
-
-          .legend-pass {
-            background: #bbf7d0;
-            color: #14532d;
-          }
-
-          .legend-fail {
-            background: #fecaca;
-            color: #991b1b;
           }
         </style>
       </head>
-
       <body>
         <div class="container">
-
-          <div class="title">
-            ${escapeHtml(title)}
-          </div>
-
+          <div class="title">${escapeHtml(title)}</div>
           <div class="subtitle">
             Ngày: ${escapeHtml(report.date)}
-            | ${escapeHtml(periodTitle)}
+            | Thời gian: ${escapeHtml(period)}
             | KPI: ${WMS_TARGET} sản phẩm/giờ
           </div>
-
-          <div class="subtitle">
-            ${escapeHtml(subtitle)}
-          </div>
+          <div class="subtitle">${escapeHtml(subtitle)}</div>
 
           <div class="summary">
-
             <div class="summary-card">
-              <div class="summary-label">
-                Tổng sản lượng ${isOneHour ? "1H" : "6H"}
-              </div>
-
-              <div class="summary-value">
-                ${formatNumber(
-                  individual
-                    ? employees[0]?.total
-                    : report.team_total
-                )}
-              </div>
+              <div class="summary-label">Tổng sản lượng</div>
+              <div class="summary-value">${formatNumber(summaryTotal)}</div>
             </div>
-
             <div class="summary-card">
-              <div class="summary-label">
-                Đạt KPI
-              </div>
-
-              <div class="summary-value green">
-                ${individual
-                  ? (employees[0]?.productivity >= WMS_TARGET ? 1 : 0)
-                  : report.achieved_staff}
-              </div>
+              <div class="summary-label">Đạt KPI</div>
+              <div class="summary-value green">${formatNumber(achievedCount)}</div>
             </div>
-
             <div class="summary-card">
-              <div class="summary-label">
-                Chưa đạt KPI
-              </div>
-
-              <div class="summary-value red">
-                ${individual
-                  ? (employees[0]?.productivity < WMS_TARGET ? 1 : 0)
-                  : report.below_target_staff}
-              </div>
+              <div class="summary-label">Chưa đạt KPI</div>
+              <div class="summary-value red">${formatNumber(belowCount)}</div>
             </div>
-
-          </div>
-
-          <div class="legend">
-            <span class="legend-pass">XANH: ĐẠT KPI (≥ ${WMS_TARGET})</span>
-            <span class="legend-fail">ĐỎ: CHƯA ĐẠT KPI (< ${WMS_TARGET})</span>
           </div>
 
           <table>
@@ -1201,80 +808,59 @@ async function createPickReportImage(
               <tr>
                 <th>#</th>
                 <th>NHÂN VIÊN</th>
-                <th>TỔNG ${isOneHour ? "1H" : "6H"}</th>
+                <th>TỔNG</th>
                 <th>PROD</th>
                 ${hourlyHeaders}
               </tr>
             </thead>
-
             <tbody>
-              ${
-                rows ||
-                `<tr><td colspan="${4 + hourlyCount}">Không có dữ liệu</td></tr>`
-              }
+              ${rows || `<tr><td colspan="${4 + hourLabels.length}">Không có dữ liệu</td></tr>`}
             </tbody>
           </table>
 
           <div class="footer">
-            PROD PICK | ${escapeHtml(report.period)}
-            | KPI ${WMS_TARGET}
-            | Mỗi ô giờ được đánh giá riêng theo KPI ${WMS_TARGET}.
+            PROD PICK | KPI ${WMS_TARGET}
+            | Ô xanh: đạt KPI | Ô đỏ: dưới KPI
           </div>
-
         </div>
       </body>
       </html>
     `;
 
     page = await browser.newPage({
-      viewport: {
-        width: isOneHour ? 1450 : 1900,
-        height: 1200
-      },
+      viewport: { width: 1900, height: 1400 },
       deviceScaleFactor: 2
     });
 
     page.setDefaultTimeout(30000);
-
-    await page.setContent(html, {
-      waitUntil: "domcontentloaded"
-    });
+    await page.setContent(html, { waitUntil: "domcontentloaded" });
 
     const image = await page.locator("body").screenshot({
-      type: "jpeg",
-      quality: 92,
+      type: "png",
       fullPage: true,
       animations: "disabled"
     });
 
     if (image.length > 3500000) {
-      throw new Error(
-        "Ảnh báo cáo quá lớn để gửi qua SeaTalk."
-      );
+      throw new Error("Ảnh báo cáo quá lớn để gửi qua SeaTalk.");
     }
 
     return image;
-
   } finally {
-    if (page) {
-      await page.close().catch(() => {});
-    }
+    if (page) await page.close().catch(() => {});
   }
 }
 
 // ==================================================
-// 13. GỬI BÁO CÁO THỦ CÔNG KHI ĐƯỢC @
+// 13. MANUAL REPORT: TEAM OR INDIVIDUAL
 // ==================================================
 
-async function sendPickReport(command, options = {}) {
+async function sendPickReport(command, threadId = null) {
   const report = await getWmsProdPickData();
-
   let employees = [...report.employees];
 
   const keyword = normalizeText(command);
-
   const teamCommands = [
-    "",
     "prod team",
     "team",
     "all",
@@ -1285,7 +871,6 @@ async function sendPickReport(command, options = {}) {
   ];
 
   const isTeam = teamCommands.includes(keyword);
-
   let title = "BÁO CÁO PROD PICK TOÀN ĐỘI";
 
   if (!isTeam) {
@@ -1297,48 +882,34 @@ async function sendPickReport(command, options = {}) {
       employees = exactMatches;
     } else {
       employees = employees.filter(
-        person =>
-          normalizeText(person.name).includes(keyword)
+        person => normalizeText(person.name).includes(keyword)
       );
     }
 
     if (employees.length === 0) {
       await sendBotText(
-        `Không tìm thấy nhân viên "${command}".\n` +
-        `Bạn kiểm tra lại tên và thử lại nhé.`,
-        {
-          threadId: options.threadId
-        }
+        `Không tìm thấy nhân viên "${command}".\nBạn kiểm tra lại tên và thử lại nhé.`,
+        threadId
       );
-
       return;
     }
 
     if (employees.length > 1) {
-      const names = employees
-        .slice(0, 15)
-        .map((person, index) =>
-          `${index + 1}. ${person.name}`
-        )
+      const names = employees.slice(0, 15)
+        .map((person, index) => `${index + 1}. ${person.name}`)
         .join("\n");
 
       await sendBotText(
-        `Có nhiều nhân viên trùng từ khóa "${command}".\n` +
-        `Bạn nhập tên đầy đủ nhé:\n${names}`,
-        {
-          threadId: options.threadId
-        }
+        `Có nhiều nhân viên trùng từ khóa "${command}".\nBạn nhập tên đầy đủ nhé:\n${names}`,
+        threadId
       );
-
       return;
     }
 
     title = `BÁO CÁO PROD PICK - ${employees[0].name}`;
   }
 
-  console.log(
-    `Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`
-  );
+  console.log(`Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`);
 
   const image = await createPickReportImage(
     employees,
@@ -1347,198 +918,127 @@ async function sendPickReport(command, options = {}) {
     !isTeam
   );
 
-  await sendBotImage(image, {
-    threadId: options.threadId
-  });
+  await sendBotImage(image, threadId);
 }
 
 // ==================================================
-// 14. TỰ ĐỘNG GỬI BÁO CÁO VÀO PHÚT THỨ 05
+// 14. AUTOMATIC REPORT AT MINUTE 05
 // ==================================================
 
 async function sendScheduledHourlyReport() {
-  if (scheduledReportRunning) {
-    return;
-  }
-
   const now = new Date();
   const parts = getVietnamParts(now);
 
-  if (parts.minute !== 5) {
-    return;
-  }
+  if (parts.minute !== 5) return;
 
-  const reportKey =
-    `${parts.year}-${parts.month}-${parts.day}-${parts.hour}`;
+  const hourRange = getPreviousCompletedHourRange(now);
+  const reportKey = `${parts.year}-${parts.month}-${parts.day}-${parts.hour}`;
 
-  if (lastScheduledReportKey === reportKey) {
-    return;
-  }
+  if (lastScheduledReportKey === reportKey) return;
 
-  scheduledReportRunning = true;
+  lastScheduledReportKey = reportKey;
 
   try {
-    const currentHourStart = vietnamHourToEpoch(parts);
+    console.log(`Bắt đầu báo cáo tự động PROD PICK: ${reportKey}`);
 
-    // Chỉ lấy đúng tiếng vừa kết thúc.
-    const previousHourStart =
-      currentHourStart - 3600;
+    const report = await getWmsProdPickOneHour(hourRange);
+    const hourLabel = report.hour_labels[0];
 
-    const previousHourLabel =
-      `${formatVietnamHour(previousHourStart)}:00–` +
-      `${formatVietnamHour(previousHourStart)}:59`;
-
-    console.log("==================================");
-    console.log("BẮT ĐẦU BÁO CÁO PROD PICK TỰ ĐỘNG");
-    console.log("Khung giờ:", previousHourLabel);
-    console.log("==================================");
-
-    const report = await getWmsProdPickOneHour(
-      previousHourStart
+    await sendBotText(
+      `BÁO CÁO PROD PICK GIỜ ${hourLabel}\n` +
+      `KPI: ${WMS_TARGET} sản phẩm/giờ\n` +
+      `Tổng sản lượng: ${formatNumber(report.team_total)}\n` +
+      `Nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`,
+      null,
+      true
     );
 
     const image = await createPickReportImage(
       report.employees,
       report,
-      `BÁO CÁO PROD PICK - ${previousHourLabel}`,
+      `BÁO CÁO PROD PICK - ${hourLabel}`,
       false
     );
 
-    // Gửi thông báo @ tất cả ngoài luồng trước.
-    await sendBotText(
-      `@all\nBÁO CÁO PROD PICK KHUNG GIỜ ${previousHourLabel}\n` +
-      `Tổng sản lượng: ${formatNumber(report.team_total)}\n` +
-      `Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}\n` +
-      `Mọi người vui lòng kiểm tra báo cáo bên dưới.`,
-      {
-        atAll: true
-      }
-    );
-
-    // Ảnh báo cáo cũng gửi ngoài luồng.
     await sendBotImage(image);
-
-    lastScheduledReportKey = reportKey;
-
-    console.log(
-      "Đã gửi báo cáo tự động thành công:",
-      previousHourLabel
-    );
-
+    console.log(`Đã gửi báo cáo tự động giờ ${hourLabel}.`);
   } catch (error) {
-    console.error(
-      "LỖI BÁO CÁO PROD PICK TỰ ĐỘNG:",
-      error
-    );
+    console.error("Lỗi báo cáo tự động PROD PICK:", error);
 
     try {
       await sendBotText(
-        "Không tạo được báo cáo PROD PICK tự động.\n" +
-        "Lỗi: " + error.message
+        `Không tạo được báo cáo PROD PICK giờ tự động.\nLỗi: ${error.message}`
       );
     } catch (sendError) {
-      console.error(
-        "Không gửi được thông báo lỗi:",
-        sendError.message
-      );
+      console.error("Không gửi được thông báo lỗi tự động:", sendError.message);
     }
-
-    // Không thử gửi lặp liên tục trong cùng phút.
-    const partsAfterError = getVietnamParts();
-
-    lastScheduledReportKey =
-      `${partsAfterError.year}-${partsAfterError.month}-${partsAfterError.day}-${partsAfterError.hour}`;
-  } finally {
-    scheduledReportRunning = false;
   }
 }
 
 if (AUTO_REPORT_ENABLED) {
-  console.log(
-    "Đã bật lịch báo cáo tự động: phút thứ 05 mỗi giờ."
-  );
-
   setInterval(() => {
     sendScheduledHourlyReport().catch(error => {
       console.error("Scheduler error:", error);
     });
-  }, 10000);
+  }, AUTO_REPORT_CHECK_MS);
 
+  console.log("Automatic hourly report: enabled (minute 05, Vietnam time)");
 } else {
-  console.log("Báo cáo tự động đang tắt.");
+  console.log("Automatic hourly report: disabled");
 }
-
 // ==================================================
-// 15. API XEM BÁO CÁO WMS
+// 15. API: WMS PICK REPORT
 // ==================================================
 
 app.get("/wms-pick-report", async (req, res) => {
   try {
-    const name = String(
-      req.query.name || ""
-    ).trim();
-
-    const email = String(
-      req.query.email || ""
-    ).trim().toLowerCase();
-
-    const hourParam = req.query.hour;
-
-    const report = await getWmsProdPickData();
-
-    let employees = [...report.employees];
-
-    if (email) {
-      employees = employees.filter(
-        person =>
-          person.email.toLowerCase() === email
-      );
+    if (RENDER_KEY && req.headers["x-render-key"] !== RENDER_KEY) {
+      return res.status(401).json({
+        success: false,
+        error: "Unauthorized"
+      });
     }
 
-    if (name) {
-      const keyword = normalizeText(name);
+    const mode = String(req.query.mode || "manual").toLowerCase();
 
-      employees = employees.filter(
-        person =>
-          normalizeText(person.name).includes(keyword) ||
-          normalizeText(person.station).includes(keyword)
-      );
-    }
+    let report;
 
-    let selectedHour = null;
-
-    if (hourParam !== undefined) {
-      selectedHour = Number(hourParam);
-
-      if (
-        !Number.isInteger(selectedHour) ||
-        selectedHour < 0 ||
-        selectedHour >= REPORT_HOURS
-      ) {
-        return res.status(400).json({
-          success: false,
-          error: "Giờ phải từ 0 đến 5 trong 6 khung giờ gần nhất."
-        });
-      }
+    if (mode === "hourly" || mode === "auto") {
+      report = await getWmsProdPickOneHour();
+    } else {
+      report = await getWmsProdPickData();
     }
 
     const result = {
-      ...report,
-
-      report_type:
-        name || email ? "individual_search" : "team",
-
-      filtered_staff: employees.length,
-
-      employees
+      success: true,
+      date: report.date,
+      task_type: report.task_type,
+      task_name: report.task_name,
+      target: report.target,
+      period: report.period,
+      hour_labels: report.hour_labels,
+      from_time: report.from_time,
+      to_time: report.to_time,
+      total_staff: report.total_staff,
+      received_staff: report.received_staff,
+      team_total: report.team_total,
+      team_hourly: report.team_hourly,
+      achieved_staff: report.achieved_staff,
+      below_target_staff: report.below_target_staff,
+      employees: report.employees
     };
 
-    if (selectedHour !== null) {
-      result.selected_hour = selectedHour;
-      result.selected_hour_label =
-        report.hour_labels[selectedHour];
+    const selectedHour = Number(req.query.hour);
 
-      result.hourly_rows = employees.map(person => ({
+    if (
+      Number.isInteger(selectedHour) &&
+      selectedHour >= 0 &&
+      selectedHour < report.hour_labels.length
+    ) {
+      result.selected_hour = selectedHour;
+      result.selected_hour_label = report.hour_labels[selectedHour];
+
+      result.hourly_rows = report.employees.map(person => ({
         name: person.name,
         email: person.email,
         hour: selectedHour,
@@ -1546,23 +1046,15 @@ app.get("/wms-pick-report", async (req, res) => {
         hour_value: person.hourly[selectedHour] || 0,
         total: person.total,
         productivity: person.productivity,
-
-        status:
-          person.hourly[selectedHour] >= WMS_TARGET
-            ? "PASS"
-            : "BELOW_TARGET"
-      })).sort(
-        (a, b) => b.hour_value - a.hour_value
-      );
+        status: person.hourly[selectedHour] >= WMS_TARGET
+          ? "PASS"
+          : "BELOW_TARGET"
+      })).sort((a, b) => b.hour_value - a.hour_value);
     }
 
     return res.status(200).json(result);
-
   } catch (error) {
-    console.error(
-      "WMS PROD PICK ERROR:",
-      error.message
-    );
+    console.error("WMS PROD PICK ERROR:", error.message);
 
     return res.status(500).json({
       success: false,
@@ -1572,56 +1064,38 @@ app.get("/wms-pick-report", async (req, res) => {
 });
 
 // ==================================================
-// 16. API TẠO PNG RIÊNG
+// 16. API: RENDER PNG
 // ==================================================
 
 app.post("/render-pick-png", async (req, res) => {
-  if (
-    RENDER_KEY &&
-    req.headers["x-render-key"] !== RENDER_KEY
-  ) {
-    return res.status(401).json({
-      error: "Unauthorized"
-    });
+  if (RENDER_KEY && req.headers["x-render-key"] !== RENDER_KEY) {
+    return res.status(401).json({ error: "Unauthorized" });
   }
 
   let page = null;
 
   try {
     const body = parseRequestBody(req);
-
     const date = String(body.date || "");
     const hour = toSafeNumber(body.hour);
+    const targetProd = toSafeNumber(body.targetProd, WMS_TARGET);
 
-    const targetProd = toSafeNumber(
-      body.targetProd,
-      WMS_TARGET
-    );
-
-    const rawRows = Array.isArray(body.rows)
-      ? body.rows.slice(0, 300)
-      : [];
-
+    const rawRows = Array.isArray(body.rows) ? body.rows.slice(0, 300) : [];
     const sorted = [...rawRows].sort(
-      (a, b) =>
-        toSafeNumber(b.hourValue) -
-        toSafeNumber(a.hourValue)
+      (a, b) => toSafeNumber(b.hourValue) - toSafeNumber(a.hourValue)
     );
 
     const rows = sorted.map((row, index) => {
       const value = toSafeNumber(row.hourValue);
       const total = toSafeNumber(row.total);
-
-      const pass = value >= targetProd;
+      const cellClass = value >= targetProd ? "pass" : "fail";
 
       return `
         <tr>
           <td>${index + 1}</td>
           <td>${escapeHtml(row.name)}</td>
           <td>${formatNumber(total)}</td>
-          <td class="${pass ? "pass" : "fail"}">
-            ${formatNumber(value)}
-          </td>
+          <td class="${cellClass}">${formatNumber(value)}</td>
         </tr>
       `;
     }).join("");
@@ -1631,75 +1105,60 @@ app.post("/render-pick-png", async (req, res) => {
       <html>
       <head>
         <meta charset="utf-8">
-
         <style>
+          * { box-sizing: border-box; }
           body {
             margin: 0;
-            padding: 20px;
+            padding: 24px;
+            width: 820px;
             font-family: Arial, sans-serif;
-            width: 780px;
             color: #111827;
           }
-
-          h2 {
-            font-size: 22px;
-          }
-
+          h2 { font-size: 25px; }
           table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 13px;
+            font-size: 15px;
           }
-
           th, td {
-            border: 1px solid #d1d5db;
-            padding: 8px;
+            border: 1px solid #cbd5e1;
+            padding: 10px;
             text-align: center;
           }
-
           th {
             background: #1f2937;
-            color: white;
+            color: #fff;
           }
-
           .pass {
-            background: #bbf7d0;
-            color: #14532d;
-            font-weight: bold;
+            background: #dcfce7;
+            color: #166534;
+            font-weight: 800;
           }
-
           .fail {
-            background: #fecaca;
+            background: #fee2e2;
             color: #991b1b;
-            font-weight: bold;
+            font-weight: 800;
           }
         </style>
       </head>
-
       <body>
         <h2>BÁO CÁO PROD PICK — ${escapeHtml(hour)}h</h2>
-
         <p>
           Ngày: ${escapeHtml(date)}
           | KPI: ${targetProd}
           | Số nhân viên: ${sorted.length}
         </p>
-
         <table>
           <thead>
             <tr>
               <th>#</th>
-              <th>Name</th>
-              <th>Tổng</th>
-              <th>Giờ ${escapeHtml(hour)}h</th>
+              <th>NHÂN VIÊN</th>
+              <th>TỔNG</th>
+              <th>GIỜ ${escapeHtml(hour)}h</th>
             </tr>
           </thead>
-
           <tbody>
-            ${
-              rows ||
-              `<tr><td colspan="4">Không có dữ liệu</td></tr>`
-            }
+            ${rows || `<tr><td colspan="4">Không có dữ liệu</td></tr>`}
           </tbody>
         </table>
       </body>
@@ -1709,39 +1168,27 @@ app.post("/render-pick-png", async (req, res) => {
     const browser = await getBrowser();
 
     page = await browser.newPage({
-      viewport: {
-        width: 820,
-        height: 1000
-      },
+      viewport: { width: 860, height: 1100 },
       deviceScaleFactor: 2
     });
 
-    await page.setContent(html, {
-      waitUntil: "domcontentloaded"
-    });
+    await page.setContent(html, { waitUntil: "domcontentloaded" });
 
     const image = await page.locator("body").screenshot({
-      type: "jpeg",
-      quality: 92,
-      fullPage: true
+      type: "png",
+      fullPage: true,
+      animations: "disabled"
     });
 
-    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
 
     return res.send(image);
-
   } catch (error) {
     console.error("Render PNG error:", error);
-
-    return res.status(500).json({
-      error: error.message
-    });
-
+    return res.status(500).json({ error: error.message });
   } finally {
-    if (page) {
-      await page.close().catch(() => {});
-    }
+    if (page) await page.close().catch(() => {});
   }
 });
 
@@ -1758,8 +1205,8 @@ const server = app.listen(PORT, () => {
   console.log("WMS report: /wms-pick-report");
   console.log("PNG render: /render-pick-png");
   console.log("KPI target:", WMS_TARGET);
-  console.log("Manual report:", REPORT_HOURS, "hours");
-  console.log("Automatic report: minute 05 every hour");
+  console.log("Manual report: 6 hours");
+  console.log("Automatic report: minute 05, previous completed hour");
   console.log("Automatic enabled:", AUTO_REPORT_ENABLED);
   console.log("SeaTalk group:", SEATALK_GROUP_ID);
   console.log("==================================");
@@ -1775,13 +1222,8 @@ async function shutdown() {
   server.close();
 
   if (browserPromise) {
-    const browser = await browserPromise.catch(
-      () => null
-    );
-
-    if (browser) {
-      await browser.close().catch(() => {});
-    }
+    const browser = await browserPromise.catch(() => null);
+    if (browser) await browser.close().catch(() => {});
   }
 
   process.exit(0);
