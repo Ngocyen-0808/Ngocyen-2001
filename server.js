@@ -15,6 +15,9 @@ const WMS_TARGET = 217;
 const WMS_PAGE_SIZE = 20;
 const REPORT_HOURS = 6;
 
+const AUTO_REPORT_ENABLED =
+  process.env.AUTO_REPORT_ENABLED !== "false";
+
 const SEATALK_GROUP_ID = "OTQ1NDAwMzQ5Njk5";
 
 const WMS_API =
@@ -23,6 +26,9 @@ const WMS_API =
 let browserPromise = null;
 let seatalkToken = "";
 let seatalkTokenExpiry = 0;
+
+let lastScheduledReportKey = "";
+let scheduledReportRunning = false;
 
 // ==================================================
 // 2. BODY PARSER
@@ -108,6 +114,8 @@ function getVietnamParts(date = new Date()) {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
     hourCycle: "h23"
   }).formatToParts(date);
 
@@ -118,24 +126,48 @@ function getVietnamParts(date = new Date()) {
     year: get("year"),
     month: get("month"),
     day: get("day"),
-    hour: get("hour")
+    hour: get("hour"),
+    minute: get("minute"),
+    second: get("second")
   };
 }
 
-// Tạo khoảng thời gian 6 tiếng theo giờ Việt Nam.
-// Bao gồm giờ hiện tại và 5 giờ liền trước.
-function getVietnamSixHourRange() {
-  const now = new Date();
-  const parts = getVietnamParts(now);
-
-  // Chuyển đầu giờ Việt Nam sang Unix timestamp.
-  const currentHourStart =
+function vietnamHourToEpoch(parts) {
+  return Math.floor(
     Date.UTC(
       parts.year,
       parts.month - 1,
       parts.day,
       parts.hour
-    ) / 1000 - 7 * 3600;
+    ) / 1000 - 7 * 3600
+  );
+}
+
+function formatVietnamHour(timestamp) {
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    hourCycle: "h23"
+  }).format(new Date(timestamp * 1000));
+}
+
+function formatVietnamDate(timestamp) {
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric"
+  }).format(new Date(timestamp * 1000));
+}
+
+// Khoảng 6 tiếng gần nhất:
+// 5 giờ đã kết thúc + giờ hiện tại.
+
+function getVietnamSixHourRange() {
+  const now = new Date();
+  const parts = getVietnamParts(now);
+
+  const currentHourStart = vietnamHourToEpoch(parts);
 
   const from_time =
     currentHourStart - (REPORT_HOURS - 1) * 3600;
@@ -145,41 +177,60 @@ function getVietnamSixHourRange() {
   const hourLabels = [];
 
   for (let i = 0; i < REPORT_HOURS; i++) {
-    const timestamp =
-      (currentHourStart + i * 3600) * 1000;
+    const timestamp = from_time + i * 3600;
 
-    const label = new Intl.DateTimeFormat("vi-VN", {
-      timeZone: "Asia/Ho_Chi_Minh",
-      hour: "2-digit",
-      hourCycle: "h23"
-    }).format(new Date(timestamp));
-
-    hourLabels.push(`${label}:00`);
+    hourLabels.push(
+      `${formatVietnamHour(timestamp)}:00`
+    );
   }
 
   return {
     from_time,
     to_time,
-    hourLabels
+    hourLabels,
+    startHour: Number(
+      formatVietnamHour(from_time)
+    )
   };
 }
 
-function normalizeHourlyCounts(countList) {
-  const hours = Array(REPORT_HOURS).fill(0);
+// Lấy số liệu theo đúng giờ trong count_list.
+// WMS có thể trả danh sách theo giờ trong ngày
+// hoặc danh sách đã giới hạn theo khoảng truy vấn.
 
-  if (!Array.isArray(countList)) {
-    return hours;
+function getCountForHour(
+  countList,
+  targetHour,
+  relativeIndex,
+  fallback = 0
+) {
+  if (!Array.isArray(countList) || countList.length === 0) {
+    return toSafeNumber(fallback);
   }
 
-  for (
-    let i = 0;
-    i < Math.min(countList.length, REPORT_HOURS);
-    i++
-  ) {
-    hours[i] = toSafeNumber(countList[i]);
+  if (countList.length >= 24) {
+    return toSafeNumber(countList[targetHour], fallback);
   }
 
-  return hours;
+  if (countList.length === 23) {
+    if (targetHour < 23) {
+      return toSafeNumber(countList[targetHour], fallback);
+    }
+    return toSafeNumber(fallback);
+  }
+
+  if (countList.length === REPORT_HOURS) {
+    return toSafeNumber(countList[relativeIndex], fallback);
+  }
+
+  if (countList.length === 1) {
+    return toSafeNumber(countList[0], fallback);
+  }
+
+  return toSafeNumber(
+    countList[relativeIndex],
+    fallback
+  );
 }
 
 // ==================================================
@@ -221,7 +272,7 @@ app.get("/health", (req, res) => {
 });
 
 // ==================================================
-// 6. SEATALK BOT ACCESS TOKEN
+// 6. SEATALK ACCESS TOKEN
 // ==================================================
 
 async function getSeaTalkToken() {
@@ -282,7 +333,7 @@ async function getSeaTalkToken() {
 }
 
 // ==================================================
-// 7. GỬI TIN NHẮN BẰNG BOT PROD PICK
+// 7. GỬI TIN NHẮN SEATALK
 // ==================================================
 
 async function sendBotMessage(message) {
@@ -490,10 +541,10 @@ app.post("/callback", (req, res) => {
 });
 
 // ==================================================
-// 9. WMS API - PROD PICK 6 TIẾNG
+// 9. WMS - LẤY DỮ LIỆU THEO KHOẢNG THỜI GIAN
 // ==================================================
 
-async function getWmsProdPickData() {
+async function getWmsDataByRange(fromTime, toTime) {
   const cookie = process.env.WMS_COOKIE;
   const csrf = process.env.WMS_CSRF_TOKEN;
   const userEmail = process.env.WMS_USER_EMAIL;
@@ -504,8 +555,6 @@ async function getWmsProdPickData() {
     );
   }
 
-  const timeRange = getVietnamSixHourRange();
-
   let allStaff = [];
   let total = 0;
   let page = 1;
@@ -514,8 +563,8 @@ async function getWmsProdPickData() {
 
   while (true) {
     const payload = {
-      from_time: timeRange.from_time,
-      to_time: timeRange.to_time,
+      from_time: fromTime,
+      to_time: toTime,
       task_type: 40,
       dim_type: "individual",
       query_column: "item_count",
@@ -530,7 +579,7 @@ async function getWmsProdPickData() {
     };
 
     console.log(
-      `WMS PROD PICK 6H: đang lấy trang ${page}`
+      `WMS PROD PICK: trang ${page}; ${fromTime} -> ${toTime}`
     );
 
     const response = await fetch(WMS_API, {
@@ -606,31 +655,70 @@ async function getWmsProdPickData() {
     }
   }
 
-  const employees = allStaff.map(person => ({
-    name:
-      person.local_staff_name ||
-      person.staff_name ||
-      "Không rõ tên",
+  return {
+    allStaff,
+    total
+  };
+}
 
-    email: person.staff_email || "",
+// ==================================================
+// 10. BÁO CÁO THỦ CÔNG - 6 TIẾNG
+// ==================================================
 
-    station: person.station_name || "",
+async function getWmsProdPickData() {
+  const timeRange = getVietnamSixHourRange();
 
-    hourly: normalizeHourlyCounts(
-      person.count_list
-    ),
+  const result = await getWmsDataByRange(
+    timeRange.from_time,
+    timeRange.to_time
+  );
 
-    total: toSafeNumber(person.sum_count),
+  const employees = result.allStaff.map(person => {
+    const hourly = [];
 
-    productivity: toSafeNumber(
-      person.productivity
-    ),
+    for (let i = 0; i < REPORT_HOURS; i++) {
+      const targetHour =
+        (timeRange.startHour + i) % 24;
 
-    manHour: toSafeNumber(person.man_hour),
+      hourly.push(
+        getCountForHour(
+          person.count_list,
+          targetHour,
+          i,
+          0
+        )
+      );
+    }
 
-    isAttainmentTargets:
-      toSafeNumber(person.productivity) >= WMS_TARGET
-  }));
+    const total = hourly.reduce(
+      (sum, value) => sum + value,
+      0
+    );
+
+    return {
+      name:
+        person.local_staff_name ||
+        person.staff_name ||
+        "Không rõ tên",
+
+      email: person.staff_email || "",
+
+      station: person.station_name || "",
+
+      hourly,
+
+      total,
+
+      productivity: toSafeNumber(
+        person.productivity
+      ),
+
+      manHour: toSafeNumber(person.man_hour),
+
+      isAttainmentTargets:
+        toSafeNumber(person.productivity) >= WMS_TARGET
+    };
+  });
 
   employees.sort(
     (a, b) => b.productivity - a.productivity
@@ -644,8 +732,8 @@ async function getWmsProdPickData() {
     }
   }
 
-  const teamTotal = employees.reduce(
-    (sum, person) => sum + person.total,
+  const teamTotal = teamHourly.reduce(
+    (sum, value) => sum + value,
     0
   );
 
@@ -672,7 +760,7 @@ async function getWmsProdPickData() {
     from_time: timeRange.from_time,
     to_time: timeRange.to_time,
 
-    total_staff: total,
+    total_staff: result.total,
     received_staff: employees.length,
 
     team_total: teamTotal,
@@ -686,7 +774,97 @@ async function getWmsProdPickData() {
 }
 
 // ==================================================
-// 10. TẠO ẢNH BÁO CÁO PROD PICK
+// 11. BÁO CÁO TỰ ĐỘNG - 1 TIẾNG VỪA KẾT THÚC
+// ==================================================
+
+async function getWmsProdPickOneHour(hourStart) {
+  const fromTime = hourStart;
+  const toTime = hourStart + 3599;
+
+  const result = await getWmsDataByRange(
+    fromTime,
+    toTime
+  );
+
+  const hourLabel =
+    `${formatVietnamHour(fromTime)}:00–` +
+    `${formatVietnamHour(fromTime)}:59`;
+
+  const employees = result.allStaff.map(person => {
+    // Vì truy vấn chỉ lấy đúng một tiếng,
+    // sum_count là số lượng của khoảng giờ được hỏi.
+    const hourCount = toSafeNumber(
+      person.sum_count,
+      0
+    );
+
+    return {
+      name:
+        person.local_staff_name ||
+        person.staff_name ||
+        "Không rõ tên",
+
+      email: person.staff_email || "",
+
+      station: person.station_name || "",
+
+      hourly: [hourCount],
+
+      total: hourCount,
+
+      // Báo cáo một tiếng: sản lượng giờ được so với KPI 217.
+      productivity: hourCount,
+
+      manHour: toSafeNumber(person.man_hour),
+
+      isAttainmentTargets: hourCount >= WMS_TARGET
+    };
+  });
+
+  employees.sort(
+    (a, b) => b.productivity - a.productivity
+  );
+
+  const teamTotal = employees.reduce(
+    (sum, person) => sum + person.total,
+    0
+  );
+
+  const achieved = employees.filter(
+    person => person.productivity >= WMS_TARGET
+  ).length;
+
+  return {
+    success: true,
+
+    date: formatVietnamDate(fromTime),
+
+    task_type: 40,
+    task_name: "PROD PICK",
+
+    target: WMS_TARGET,
+
+    period: "1 giờ",
+    hour_labels: [hourLabel],
+
+    from_time: fromTime,
+    to_time: toTime,
+
+    total_staff: result.total,
+    received_staff: employees.length,
+
+    team_total: teamTotal,
+    team_hourly: [teamTotal],
+
+    achieved_staff: achieved,
+    below_target_staff: employees.length - achieved,
+
+    employees
+  };
+}
+
+// ==================================================
+// 12. TẠO ẢNH BÁO CÁO
 // ==================================================
 
 async function createPickReportImage(
@@ -704,12 +882,14 @@ async function createPickReportImage(
       .map(hour => `<th>${escapeHtml(hour)}</th>`)
       .join("");
 
+    const hourlyCount = report.hour_labels.length;
+
     const rows = employees.map((person, index) => {
       const pass =
         person.productivity >= WMS_TARGET;
 
       const hourlyCells = person.hourly
-        .slice(0, REPORT_HOURS)
+        .slice(0, hourlyCount)
         .map(value =>
           `<td>${formatNumber(value)}</td>`
         )
@@ -739,6 +919,12 @@ async function createPickReportImage(
       : `Tổng nhân viên: ${report.received_staff}
          | Đạt KPI: ${report.achieved_staff}
          | Chưa đạt: ${report.below_target_staff}`;
+
+    const isOneHour = hourlyCount === 1;
+
+    const periodTitle = isOneHour
+      ? `Khung giờ: ${report.hour_labels[0]}`
+      : "Thời gian: 6 giờ gần nhất";
 
     const html = `
       <!doctype html>
@@ -877,7 +1063,7 @@ async function createPickReportImage(
 
           <div class="subtitle">
             Ngày: ${escapeHtml(report.date)}
-            | Thời gian: 6 giờ gần nhất
+            | ${escapeHtml(periodTitle)}
             | KPI: ${WMS_TARGET} sản phẩm/giờ
           </div>
 
@@ -889,7 +1075,7 @@ async function createPickReportImage(
 
             <div class="summary-card">
               <div class="summary-label">
-                Tổng sản lượng 6H
+                Tổng sản lượng ${isOneHour ? "1H" : "6H"}
               </div>
               <div class="summary-value">
                 ${formatNumber(
@@ -929,7 +1115,7 @@ async function createPickReportImage(
               <tr>
                 <th>#</th>
                 <th>NHÂN VIÊN</th>
-                <th>TỔNG 6H</th>
+                <th>TỔNG ${isOneHour ? "1H" : "6H"}</th>
                 <th>PROD</th>
                 ${hourlyHeaders}
               </tr>
@@ -938,13 +1124,13 @@ async function createPickReportImage(
             <tbody>
               ${
                 rows ||
-                `<tr><td colspan="10">Không có dữ liệu</td></tr>`
+                `<tr><td colspan="${4 + hourlyCount}">Không có dữ liệu</td></tr>`
               }
             </tbody>
           </table>
 
           <div class="footer">
-            PROD PICK | 6 giờ gần nhất
+            PROD PICK | ${escapeHtml(report.period)}
             | KPI ${WMS_TARGET}
             | Xanh: đạt KPI | Đỏ: dưới KPI
           </div>
@@ -956,7 +1142,7 @@ async function createPickReportImage(
 
     page = await browser.newPage({
       viewport: {
-        width: 1700,
+        width: isOneHour ? 1250 : 1700,
         height: 1200
       },
       deviceScaleFactor: 1
@@ -990,7 +1176,7 @@ async function createPickReportImage(
 }
 
 // ==================================================
-// 11. XỬ LÝ LỆNH PROD TEAM / TÊN NHÂN VIÊN
+// 13. GỬI BÁO CÁO THỦ CÔNG KHI ĐƯỢC @
 // ==================================================
 
 async function sendPickReport(command) {
@@ -1001,6 +1187,7 @@ async function sendPickReport(command) {
   const keyword = normalizeText(command);
 
   const teamCommands = [
+    "",
     "prod team",
     "team",
     "all",
@@ -1070,7 +1257,110 @@ async function sendPickReport(command) {
 }
 
 // ==================================================
-// 12. API XEM BÁO CÁO WMS
+// 14. TỰ ĐỘNG GỬI BÁO CÁO VÀO PHÚT THỨ 05
+// ==================================================
+
+async function sendScheduledHourlyReport() {
+  if (scheduledReportRunning) {
+    console.log("Báo cáo tự động đang chạy, bỏ qua lượt này.");
+    return;
+  }
+
+  const now = new Date();
+  const parts = getVietnamParts(now);
+
+  // Chỉ chạy vào phút thứ 05.
+  if (parts.minute !== 5) {
+    return;
+  }
+
+  const reportKey =
+    `${parts.year}-${parts.month}-${parts.day}-${parts.hour}`;
+
+  // Chống gửi lặp trong cùng một giờ.
+  if (lastScheduledReportKey === reportKey) {
+    return;
+  }
+
+  lastScheduledReportKey = reportKey;
+  scheduledReportRunning = true;
+
+  try {
+    const currentHourStart = vietnamHourToEpoch(parts);
+
+    // Lấy đúng giờ vừa kết thúc.
+    const previousHourStart =
+      currentHourStart - 3600;
+
+    const previousHourLabel =
+      `${formatVietnamHour(previousHourStart)}:00–` +
+      `${formatVietnamHour(previousHourStart)}:59`;
+
+    console.log("==================================");
+    console.log("BẮT ĐẦU BÁO CÁO PROD PICK TỰ ĐỘNG");
+    console.log("Khung giờ:", previousHourLabel);
+    console.log("==================================");
+
+    const report = await getWmsProdPickOneHour(
+      previousHourStart
+    );
+
+    const image = await createPickReportImage(
+      report.employees,
+      report,
+      `BÁO CÁO PROD PICK - ${previousHourLabel}`,
+      false
+    );
+
+    await sendBotImage(image);
+
+    console.log(
+      "Đã gửi báo cáo tự động thành công:",
+      previousHourLabel
+    );
+
+  } catch (error) {
+    console.error(
+      "LỖI BÁO CÁO PROD PICK TỰ ĐỘNG:",
+      error
+    );
+
+    try {
+      await sendBotText(
+        "Không tạo được báo cáo PROD PICK tự động.\n" +
+        "Lỗi: " + error.message
+      );
+    } catch (sendError) {
+      console.error(
+        "Không gửi được thông báo lỗi:",
+        sendError.message
+      );
+    }
+
+  } finally {
+    scheduledReportRunning = false;
+  }
+}
+
+// Kiểm tra mỗi 10 giây.
+// Không cần mở laptop hoặc trình duyệt.
+if (AUTO_REPORT_ENABLED) {
+  console.log(
+    "Đã bật lịch báo cáo tự động: phút thứ 05 mỗi giờ."
+  );
+
+  setInterval(() => {
+    sendScheduledHourlyReport().catch(error => {
+      console.error("Scheduler error:", error);
+    });
+  }, 10000);
+
+} else {
+  console.log("Báo cáo tự động đang tắt.");
+}
+
+// ==================================================
+// 15. API XEM BÁO CÁO WMS
 // ==================================================
 
 app.get("/wms-pick-report", async (req, res) => {
@@ -1173,7 +1463,7 @@ app.get("/wms-pick-report", async (req, res) => {
 });
 
 // ==================================================
-// 13. API TẠO PNG RIÊNG
+// 16. API TẠO PNG RIÊNG
 // ==================================================
 
 app.post("/render-pick-png", async (req, res) => {
@@ -1345,7 +1635,7 @@ app.post("/render-pick-png", async (req, res) => {
 });
 
 // ==================================================
-// 14. START SERVER
+// 17. START SERVER
 // ==================================================
 
 const server = app.listen(PORT, () => {
@@ -1357,13 +1647,15 @@ const server = app.listen(PORT, () => {
   console.log("WMS report: /wms-pick-report");
   console.log("PNG render: /render-pick-png");
   console.log("KPI target:", WMS_TARGET);
-  console.log("Report hours:", REPORT_HOURS);
+  console.log("Manual report:", REPORT_HOURS, "hours");
+  console.log("Automatic report: minute 05 every hour");
+  console.log("Automatic enabled:", AUTO_REPORT_ENABLED);
   console.log("SeaTalk group:", SEATALK_GROUP_ID);
   console.log("==================================");
 });
 
 // ==================================================
-// 15. GRACEFUL SHUTDOWN
+// 18. GRACEFUL SHUTDOWN
 // ==================================================
 
 async function shutdown() {
