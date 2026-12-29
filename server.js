@@ -734,6 +734,7 @@ async function getWmsProdPickOneHour(
 // ==================================================
 
 
+
 async function createPickReportImage(employees, report, title, individual = false) {
   const browser = await getBrowser();
   let page = null;
@@ -805,9 +806,24 @@ async function createPickReportImage(employees, report, title, individual = fals
       );
     };
 
+    const hourCount = Math.max(hourLabels.length, 1);
+
+    // Tự thu nhỏ chữ khi có nhiều cột giờ
+    const hourFontSize = hourCount >= 12
+      ? 14
+      : hourCount >= 9
+        ? 17
+        : hourCount >= 7
+          ? 19
+          : 22;
+
+    const hourPadding = hourCount >= 12 ? 5 : 9;
+
     const hourlyHeaders = hourLabels
       .map(hour => `
-        <th class="hour-head">${escapeHtml(String(hour))}</th>
+        <th class="hour-head">
+          ${escapeHtml(String(hour))}
+        </th>
       `)
       .join("");
 
@@ -823,7 +839,10 @@ async function createPickReportImage(employees, report, title, individual = fals
     });
 
     const summaryTotal = individual
-      ? employees.reduce((sum, person) => sum + getEmployeeTotal(person), 0)
+      ? employees.reduce(
+          (sum, person) => sum + getEmployeeTotal(person),
+          0
+        )
       : safeNumber(report.team_total);
 
     const summaryStaff = individual
@@ -842,6 +861,7 @@ async function createPickReportImage(employees, report, title, individual = fals
       ? `${hourLabels[0]} - ${hourLabels[hourLabels.length - 1]}`
       : "6 giờ gần nhất";
 
+    // TẠO DỮ LIỆU TỪNG PICKER
     const employeeRows = employees.map((person, index) => {
       const name = escapeHtml(getEmployeeName(person));
 
@@ -858,6 +878,7 @@ async function createPickReportImage(employees, report, title, individual = fals
         ? "pass"
         : "fail";
 
+      // PROD TỪNG GIỜ: MỖI GIỜ MỘT KHUNG RIÊNG
       const hourlyCells = hourLabels.map((hour, hourIndex) => {
         const hasData =
           hourIndex < hourly.length &&
@@ -867,7 +888,10 @@ async function createPickReportImage(employees, report, title, individual = fals
           hourly[hourIndex] !== "";
 
         if (!hasData) {
-          return `<td class="hour-cell empty"></td>`;
+          return `
+            <td class="hour-cell empty">
+            </td>
+          `;
         }
 
         const value = getHourlyValue(hourly[hourIndex]);
@@ -877,17 +901,21 @@ async function createPickReportImage(employees, report, title, individual = fals
           : "fail";
 
         return `
-          <td class="hour-cell ${cellClass}">
-            ${formatNumber(value)}
+          <td class="hour-cell">
+            <span class="metric-badge hour-badge ${cellClass}">
+              ${formatNumber(value)}
+            </span>
           </td>
         `;
       }).join("");
 
       return `
         <tr>
-          <td class="number">${index + 1}</td>
+          <td class="number">
+            ${index + 1}
+          </td>
 
-          <td class="name">
+          <td class="name" title="${name}">
             ${name}
           </td>
 
@@ -896,7 +924,7 @@ async function createPickReportImage(employees, report, title, individual = fals
           </td>
 
           <td class="prod">
-            <span class="prod-badge ${prodClass}">
+            <span class="metric-badge prod-badge ${prodClass}">
               ${formatNumber(productivity)}
             </span>
           </td>
@@ -926,7 +954,7 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           body {
-            padding: 28px;
+            padding: 24px;
           }
 
           .report {
@@ -940,14 +968,14 @@ async function createPickReportImage(employees, report, title, individual = fals
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 20px;
-            margin-bottom: 22px;
-            padding-bottom: 17px;
+            gap: 15px;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
             border-bottom: 3px solid #222222;
           }
 
           .title {
-            font-size: 34px;
+            font-size: 32px;
             line-height: 1.2;
             font-weight: 900;
             color: #111111;
@@ -955,17 +983,17 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           .period {
             margin-top: 7px;
-            font-size: 17px;
+            font-size: 16px;
             font-weight: 700;
             color: #555555;
           }
 
           .kpi-badge {
             flex-shrink: 0;
-            padding: 12px 20px;
+            padding: 11px 17px;
             border: 2px solid #222222;
-            border-radius: 8px;
-            font-size: 19px;
+            border-radius: 9px;
+            font-size: 18px;
             font-weight: 900;
             color: #111111;
             white-space: nowrap;
@@ -976,27 +1004,27 @@ async function createPickReportImage(employees, report, title, individual = fals
           .summary {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 14px;
-            margin-bottom: 24px;
+            gap: 12px;
+            margin-bottom: 20px;
           }
 
           .summary-card {
-            min-height: 105px;
-            padding: 15px 18px;
+            min-height: 95px;
+            padding: 13px 16px;
             border: 2px solid #333333;
             border-radius: 9px;
             background: #ffffff;
           }
 
           .summary-label {
-            margin-bottom: 8px;
-            font-size: 16px;
+            margin-bottom: 7px;
+            font-size: 15px;
             font-weight: 800;
             color: #444444;
           }
 
           .summary-value {
-            font-size: 38px;
+            font-size: 36px;
             line-height: 1.1;
             font-weight: 900;
             color: #111111;
@@ -1014,7 +1042,6 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           .table-wrap {
             width: 100%;
-            overflow: visible;
           }
 
           table {
@@ -1031,11 +1058,11 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           thead th {
-            height: 48px;
-            padding: 8px 3px;
+            height: 43px;
+            padding: 6px 2px;
             background: #222222;
             color: #ffffff;
-            font-size: 15px;
+            font-size: 14px;
             font-weight: 900;
             white-space: nowrap;
           }
@@ -1054,31 +1081,27 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           th:nth-child(3),
           td.total {
-            width: 90px;
+            width: 85px;
           }
 
           th:nth-child(4),
           td.prod {
-            width: 125px;
-          }
-
-          th.hour-head {
-            min-width: 0;
+            width: 120px;
           }
 
           /* STT */
 
           td.number {
-            padding: 7px 3px;
-            font-size: 15px;
+            padding: 7px 2px;
+            font-size: 14px;
             font-weight: 700;
             color: #555555;
           }
 
-          /* PICKER NAME */
+          /* FULL PICKER NAME */
 
           td.name {
-            padding: 9px 8px;
+            padding: 8px 7px;
             text-align: left;
             font-size: 14px;
             line-height: 1.35;
@@ -1092,36 +1115,55 @@ async function createPickReportImage(employees, report, title, individual = fals
           /* TOTAL */
 
           td.total {
-            padding: 7px 3px;
-            font-size: 20px;
+            padding: 7px 2px;
+            font-size: 19px;
             font-weight: 900;
             white-space: nowrap;
           }
 
-          /* PROD CELL */
+          /* PROD AND HOURLY CELLS */
 
           td.prod {
-            padding: 8px 7px;
+            padding: 4px;
             background: #ffffff;
+          }
+
+          td.hour-cell {
+            padding: ${hourPadding}px 2px;
+            background: #ffffff;
+          }
+
+          /* EACH NUMBER HAS ITS OWN ROUNDED FRAME */
+
+          .metric-badge {
+            display: flex;
+            width: 100%;
+            min-height: 40px;
+            justify-content: center;
+            align-items: center;
+            border: 1.5px solid;
+            border-radius: 9px;
+            font-weight: 900;
             text-align: center;
+            white-space: nowrap;
+            line-height: 1.1;
           }
 
           .prod-badge {
-            display: flex;
-            width: 100%;
-            min-height: 54px;
-            justify-content: center;
-            align-items: center;
-            padding: 5px 8px;
-            border: 2px solid;
-            border-radius: 12px;
-            font-size: 32px;
-            line-height: 1.1;
-            font-weight: 900;
-            white-space: nowrap;
+            min-height: 53px;
+            padding: 5px 3px;
+            font-size: 31px;
+            border-width: 2px;
+            border-radius: 11px;
           }
 
-          /* PASS / FAIL */
+          .hour-badge {
+            min-height: 39px;
+            padding: 4px 1px;
+            font-size: ${hourFontSize}px;
+          }
+
+          /* KPI COLORS */
 
           .pass {
             background: #d9f2df;
@@ -1135,25 +1177,9 @@ async function createPickReportImage(employees, report, title, individual = fals
             border-color: #c00000;
           }
 
-          /* HOURLY CELLS */
-
-          td.hour-cell {
-            padding: 13px 2px;
-            font-size: 23px;
-            font-weight: 900;
-            white-space: nowrap;
-          }
+          /* NO DATA */
 
           td.empty {
-            background: #ffffff;
-            color: #111111;
-          }
-
-          tbody tr:nth-child(even) td:not(.pass):not(.fail):not(.prod) {
-            background-color: #f5f5f5;
-          }
-
-          tbody tr:nth-child(even) td.empty {
             background: #ffffff;
           }
 
@@ -1163,8 +1189,8 @@ async function createPickReportImage(employees, report, title, individual = fals
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-top: 15px;
-            padding-top: 12px;
+            margin-top: 13px;
+            padding-top: 10px;
             border-top: 1px solid #aaaaaa;
             color: #555555;
             font-size: 13px;
