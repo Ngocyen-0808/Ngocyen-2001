@@ -393,6 +393,30 @@ async function sendBotMessage(message, threadId = null) {
   return result;
 }
 
+async function sendBotText(content, threadId = null, atAll = false) {
+  const message = {
+    tag: "text",
+    text: {
+      format: 2,
+      content,
+      ...(atAll ? { at_all: true } : {})
+    }
+  };
+
+  return await sendBotMessage(message, threadId);
+}
+
+async function sendBotImage(buffer, threadId = null) {
+  const message = {
+    tag: "image",
+    image: {
+      content: buffer.toString("base64")
+    }
+  };
+
+  return await sendBotMessage(message, threadId);
+}
+
 // ==================================================
 // 8. CALLBACK COMMAND PARSER
 // ==================================================
