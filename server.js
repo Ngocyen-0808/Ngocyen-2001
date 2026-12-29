@@ -1024,30 +1024,39 @@ async function sendPickReport(command, threadId = null) {
   // Gửi phần tóm tắt và ảnh báo cáo vào CÙNG một Thread.
   // Với yêu cầu từ tin nhắn gốc, threadId chính là message_id của tin nhắn gốc;
   // với yêu cầu nằm trong Thread có sẵn, dùng message.thread_id từ callback.
-  const summaryLines = [
-    `BÁO CÁO PROD PICK${isTeam ? " TOÀN ĐỘI" : ` - ${employees[0].name}`}`,
-    `Thời gian: ${report.period || "6 giờ gần nhất"}`,
-    `KPI: ${WMS_TARGET} sản phẩm/giờ`
-  ];
+ 
+const summaryLines = [];
 
-  if (isTeam) {
-    summaryLines.push(
-      `Tổng sản lượng: ${formatNumber(report.team_total)}`,
-      `Nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`
-    );
-  } else {
-    const person = employees[0];
-    summaryLines.push(
-      `Nhân viên: ${person.name}`,
-      `Tổng sản lượng: ${formatNumber(person.total)}`,
-      `Prod: ${formatNumber(person.productivity)} sản phẩm/giờ | ${person.productivity >= WMS_TARGET ? "ĐẠT KPI" : "CHƯA ĐẠT KPI"}`
-    );
-  }
+if (isTeam) {
+  summaryLines.push(
+    `📊 BÁO CÁO PROD PICK | ${report.period || "6 giờ gần nhất"}`,
+    "",
+    `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ`,
+    `📦 Tổng sản lượng: ${formatNumber(report.team_total)} sản phẩm`,
+    "",
+    "👥 NHÂN SỰ",
+    `• Tổng nhân viên: ${report.received_staff}`,
+    `• 🟢 Đạt KPI: ${report.achieved_staff}`,
+    `• 🔴 Chưa đạt KPI: ${report.below_target_staff}`
+  );
+} else {
+  const person = employees[0];
 
-  await sendBotText(summaryLines.join("\n"), threadId);
-  await sendBotImage(image, threadId);
+  summaryLines.push(
+    `📊 BÁO CÁO PROD PICK - ${person.name}`,
+    `⏰ Thời gian: ${report.period || "6 giờ gần nhất"}`,
+    `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ`,
+    `📦 Tổng sản lượng: ${formatNumber(person.total)} sản phẩm`,
+    `⚡ Prod: ${formatNumber(person.productivity)} SP/giờ`,
+    person.productivity >= WMS_TARGET
+      ? "🟢 ĐẠT KPI"
+      : "🔴 CHƯA ĐẠT KPI"
+  );
 }
 
+await sendBotText(summaryLines.join("\n"), threadId);
+await sendBotImage(image, threadId);
+}
 // ==================================================
 // 14. AUTOMATIC REPORT AT MINUTE 05
 // ==================================================
@@ -1098,10 +1107,13 @@ async function sendScheduledHourlyReport() {
 
     if (!progress.textSent) {
       await sendBotText(
-        `BÁO CÁO PROD PICK GIỜ ${hourLabel}\n` +
-        `KPI: ${WMS_TARGET} sản phẩm/giờ\n` +
-        `Tổng sản lượng: ${formatNumber(report.team_total)}\n` +
-        `Nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`,
+       `📊 BÁO CÁO PROD PICK | ${hourLabel}\n\n` +
+`🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ\n` +
+`📦 Tổng sản lượng: ${formatNumber(report.team_total)} sản phẩm\n\n` +
+`👥 NHÂN SỰ\n` +
+`• Tổng nhân viên: ${report.received_staff}\n` +
+`• 🟢 Đạt KPI: ${report.achieved_staff}\n` +
+`• 🔴 Chưa đạt KPI: ${report.below_target_staff}`,
         null,
         true
       );
