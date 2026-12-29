@@ -1128,10 +1128,11 @@ async function createPickReportImage(employees, report, title, individual = fals
             background: #ffffff;
           }
 
-          td.hour-cell {
-            padding: ${hourPadding}px 2px;
-            background: #ffffff;
-          }
+        td.hour-cell {
+  padding: 3px 2px;
+  background: #ffffff;
+  text-align: center;
+}
 
           /* EACH NUMBER HAS ITS OWN ROUNDED FRAME */
 
@@ -1158,10 +1159,15 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           .hour-badge {
-            min-height: 39px;
-            padding: 4px 1px;
-            font-size: ${hourFontSize}px;
-          }
+  display: inline-flex;
+  width: auto;
+  min-width: 42px;
+  max-width: 65px;
+  min-height: 34px;
+  padding: 4px 6px;
+  font-size: ${hourFontSize}px;
+  border-radius: 9px;
+}
 
           /* KPI COLORS */
 
