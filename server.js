@@ -728,12 +728,11 @@ async function getWmsProdPickOneHour(
     employees
   };
 }
+
 // ==================================================
 // 12. CREATE REPORT PNG
 // ==================================================
 
-// 12. CREATE REPORT PNG
-// ==================================================
 async function createPickReportImage(employees, report, title, individual = false) {
   const browser = await getBrowser();
   let page = null;
@@ -743,490 +742,445 @@ async function createPickReportImage(employees, report, title, individual = fals
       ? report.hour_labels
       : [];
 
+    const safeNumber = (value) => {
+      const number = toSafeNumber(value);
+      return Number.isFinite(number) ? number : 0;
+    };
+
+    const getHourlyValue = (value) => {
+      if (value === null || value === undefined || value === "") {
+        return 0;
+      }
+
+      if (typeof value === "object") {
+        return safeNumber(
+          value.quantity ??
+          value.total ??
+          value.count ??
+          value.productivity ??
+          value.value ??
+          0
+        );
+      }
+
+      return safeNumber(value);
+    };
+
+    const getEmployeeName = (person) => {
+      return String(
+        person.name ??
+        person.employee_name ??
+        person.picker_name ??
+        person.picker ??
+        person.employee ??
+        person.user_name ??
+        person.id ??
+        "N/A"
+      );
+    };
+
+    const getEmployeeTotal = (person) => {
+      const directTotal =
+        person.total ??
+        person.total_products ??
+        person.quantity ??
+        person.total_quantity;
+
+      if (directTotal !== undefined && directTotal !== null) {
+        return safeNumber(directTotal);
+      }
+
+      return (Array.isArray(person.hourly) ? person.hourly : [])
+        .reduce((sum, value) => sum + getHourlyValue(value), 0);
+    };
+
+    const getEmployeeProductivity = (person) => {
+      return safeNumber(
+        person.productivity ??
+        person.prod ??
+        person.prod_per_hour ??
+        person.average_productivity ??
+        0
+      );
+    };
+
     const hourlyHeaders = hourLabels
-      .map(hour => `<th class="hour-head">${escapeHtml(hour)}</th>`)
+      .map(hour => `<th class="hour-head">${escapeHtml(String(hour))}</th>`)
       .join("");
 
-    const rows = employees.map((person, index) => {
-      const lastActiveIndex = getLastActiveHourIndex(person.hourly || []);
+    let achievedCount = 0;
+    let belowCount = 0;
 
-      const hourlyCells = hourLabels.map((_, hourIndex) => {
-        const value = toSafeNumber(person.hourly?.[hourIndex]);
+    employees.forEach(person => {
+      if (getEmployeeProductivity(person) >= WMS_TARGET) {
+        achievedCount++;
+      } else {
+        belowCount++;
+      }
+    });
 
-        if (hourIndex > lastActiveIndex) {
-          return `<td class="empty"></td>`;
+    const summaryTotal = individual
+      ? employees.reduce((sum, person) => sum + getEmployeeTotal(person), 0)
+      : safeNumber(report.team_total);
+
+    const summaryStaff = individual
+      ? employees.length
+      : safeNumber(report.received_staff ?? employees.length);
+
+    const summaryAchieved = individual
+      ? achievedCount
+      : safeNumber(report.achieved_staff ?? achievedCount);
+
+    const summaryBelow = individual
+      ? belowCount
+      : safeNumber(report.below_target_staff ?? belowCount);
+
+    const periodLabel = hourLabels.length
+      ? `${hourLabels[0]} - ${hourLabels[hourLabels.length - 1]}`
+      : "6 giờ gần nhất";
+
+    const employeeRows = employees.map((person, index) => {
+      const name = escapeHtml(getEmployeeName(person));
+      const hourly = Array.isArray(person.hourly) ? person.hourly : [];
+
+      const total = getEmployeeTotal(person);
+      const productivity = getEmployeeProductivity(person);
+
+      const lastActiveIndex = getLastActiveHourIndex(hourly);
+
+      const prodClass = productivity >= WMS_TARGET ? "pass" : "fail";
+
+      const hourlyCells = hourLabels.map((hour, hourIndex) => {
+        const hasData =
+          hourIndex < hourly.length &&
+          hourIndex <= lastActiveIndex &&
+          hourly[hourIndex] !== null &&
+          hourly[hourIndex] !== undefined &&
+          hourly[hourIndex] !== "";
+
+        if (!hasData) {
+          return `<td class="hour-cell empty"></td>`;
         }
 
+        const value = getHourlyValue(hourly[hourIndex]);
         const cellClass = value >= WMS_TARGET ? "pass" : "fail";
-        const icon = value >= WMS_TARGET ? "✓" : "✕";
 
         return `
           <td class="hour-cell ${cellClass}">
-            <span class="status-icon">${icon}</span>
-            <span>${formatNumber(value)}</span>
+            ${formatNumber(value)}
           </td>
         `;
       }).join("");
 
-      const prodClass = person.productivity >= WMS_TARGET
-        ? "pass"
-        : "fail";
-
-      const prodIcon = person.productivity >= WMS_TARGET ? "✓" : "✕";
-
       return `
         <tr>
           <td class="number">${index + 1}</td>
-          <td class="name" title="${escapeHtml(person.name)}">
-            ${escapeHtml(person.name)}
-          </td>
-          <td class="total">${formatNumber(person.total)}</td>
+          <td class="name" title="${name}">${name}</td>
+          <td class="total">${formatNumber(total)}</td>
           <td class="prod ${prodClass}">
-            <span class="prod-number">${formatNumber(person.productivity)}</span>
-            <span class="prod-unit">SP/giờ</span>
-            <span class="prod-status">${prodIcon}</span>
+            <span class="prod-number">${formatNumber(productivity)}</span>
           </td>
           ${hourlyCells}
         </tr>
       `;
     }).join("");
 
-    const subtitle = individual
-      ? `Nhân viên: ${employees[0]?.name || ""}`
-      : `Tổng ${report.received_staff} nhân viên`;
-
-    const period = report.period || "6 giờ gần nhất";
-
-    const summaryTotal = individual
-      ? employees[0]?.total
-      : report.team_total;
-
-    const achievedCount = individual
-      ? (employees[0]?.productivity >= WMS_TARGET ? 1 : 0)
-      : report.achieved_staff;
-
-    const belowCount = individual
-      ? (employees[0]?.productivity < WMS_TARGET ? 1 : 0)
-      : report.below_target_staff;
-
-    const columnCount = 4 + hourLabels.length;
-
     const html = `
-      <!doctype html>
+      <!DOCTYPE html>
       <html lang="vi">
       <head>
-        <meta charset="utf-8">
-
+        <meta charset="UTF-8">
         <style>
           * {
             box-sizing: border-box;
           }
 
-          body {
+          html, body {
             margin: 0;
-            padding: 26px;
-            font-family: Arial, "Noto Sans", sans-serif;
-            background: #fff3f8;
-            color: #29234f;
+            padding: 0;
+            background: #ffffff;
+            color: #111111;
+            font-family: Arial, Helvetica, sans-serif;
           }
 
-          .container {
+          body {
+            padding: 28px;
+          }
+
+          .report {
             width: 100%;
-            padding: 26px;
-            background: #fffafd;
-            border: 3px solid #ffc4df;
-            border-radius: 28px;
-            overflow: hidden;
+            background: #ffffff;
           }
 
           .header {
             display: flex;
-            align-items: center;
             justify-content: space-between;
-            gap: 18px;
-            margin-bottom: 12px;
+            align-items: center;
+            gap: 20px;
+            margin-bottom: 22px;
+            padding-bottom: 17px;
+            border-bottom: 3px solid #222222;
           }
 
           .title {
-            flex: 1;
-            padding: 18px 24px;
-            border-radius: 24px;
-            background: linear-gradient(135deg, #ff72b5, #ed2388);
-            color: white;
             font-size: 34px;
+            line-height: 1.2;
             font-weight: 900;
-            text-align: center;
-            box-shadow: 0 5px 0 #f7b5d5;
-          }
-
-          .kpi-badge {
-            padding: 18px 22px;
-            border: 2px solid #f8acd0;
-            border-radius: 22px;
-            background: #fff0f7;
-            color: #71305a;
-            font-size: 21px;
-            font-weight: 800;
-            white-space: nowrap;
+            color: #111111;
           }
 
           .period {
-            display: inline-block;
-            margin: 4px 0 16px;
-            padding: 10px 24px;
-            border-radius: 30px;
-            background: #ffe0ef;
-            color: #a51d68;
-            font-size: 20px;
-            font-weight: 800;
+            margin-top: 7px;
+            font-size: 17px;
+            font-weight: 700;
+            color: #555555;
           }
 
-          .subtitle {
-            margin-bottom: 16px;
-            color: #66536e;
-            font-size: 16px;
-            font-weight: 600;
+          .kpi-badge {
+            flex-shrink: 0;
+            padding: 12px 20px;
+            border: 2px solid #222222;
+            border-radius: 8px;
+            font-size: 19px;
+            font-weight: 900;
+            color: #111111;
+            white-space: nowrap;
           }
 
           .summary {
-            display: flex;
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
             gap: 14px;
-            margin: 18px 0 22px;
+            margin-bottom: 24px;
           }
 
           .summary-card {
-            flex: 1;
-            padding: 16px 18px;
-            border: 2px solid #f7d4e5;
-            border-radius: 20px;
-            background: #fff1f7;
-          }
-
-          .summary-card.total-card {
-            background: #fff0e8;
-            border-color: #ffd4c0;
-          }
-
-          .summary-card.pass-card {
-            background: #effcf2;
-            border-color: #bcebc8;
-          }
-
-          .summary-card.fail-card {
-            background: #fff0f5;
-            border-color: #ffc2d9;
+            min-height: 105px;
+            padding: 15px 18px;
+            border: 2px solid #333333;
+            border-radius: 9px;
+            background: #ffffff;
           }
 
           .summary-label {
-            margin-bottom: 7px;
-            color: #80647a;
-            font-size: 15px;
-            font-weight: 700;
+            margin-bottom: 8px;
+            font-size: 16px;
+            font-weight: 800;
+            color: #444444;
           }
 
           .summary-value {
-            font-size: 36px;
+            font-size: 38px;
+            line-height: 1.1;
             font-weight: 900;
-            color: #34244f;
+            color: #111111;
           }
 
-          .green {
-            color: #168447;
+          .summary-value.green {
+            color: #08752f;
           }
 
-          .red {
-            color: #e32968;
+          .summary-value.red {
+            color: #c00000;
           }
 
-          .legend {
-            display: flex;
-            justify-content: flex-end;
-            gap: 12px;
-            margin-bottom: 12px;
-          }
-
-          .legend-item {
-            padding: 8px 16px;
-            border-radius: 20px;
-            font-size: 14px;
-            font-weight: 800;
-          }
-
-          .legend-pass {
-            color: #16783b;
-            background: #e3f9e9;
-          }
-
-          .legend-fail {
-            color: #c51e58;
-            background: #ffe2ed;
+          .table-wrap {
+            width: 100%;
+            overflow: visible;
           }
 
           table {
             width: 100%;
-            border-collapse: separate;
-            border-spacing: 0;
+            border-collapse: collapse;
             table-layout: fixed;
-            border: 2px solid #f5bad7;
-            border-radius: 18px;
-            overflow: hidden;
-            font-size: 16px;
+            border: 2px solid #333333;
           }
 
           th, td {
-            padding: 13px 5px;
+            border: 1px solid #b8b8b8;
             text-align: center;
-            border-right: 1px solid #f3d5e3;
-            border-bottom: 1px solid #f3d5e3;
+            vertical-align: middle;
             white-space: nowrap;
             overflow: hidden;
           }
 
-          th {
-            padding: 16px 5px;
-            background: #f34c9c;
-            color: white;
-            font-size: 16px;
+          thead th {
+            height: 48px;
+            padding: 8px 3px;
+            background: #222222;
+            color: #ffffff;
+            font-size: 15px;
             font-weight: 900;
           }
 
-          th:first-child,
+          th:nth-child(1),
           td.number {
-            width: 45px;
+            width: 38px;
           }
 
           th:nth-child(2),
           td.name {
-            width: 145px;
+            width: 95px;
+            max-width: 95px;
           }
 
           th:nth-child(3),
           td.total {
-            width: 100px;
+            width: 90px;
           }
 
           th:nth-child(4),
           td.prod {
-            width: 135px;
+            width: 120px;
           }
 
           th.hour-head {
             min-width: 0;
           }
 
+          td {
+            height: 48px;
+            padding: 7px 3px;
+            font-size: 17px;
+            font-weight: 800;
+          }
+
           td.number {
-            color: #80647a;
-            font-weight: 700;
-            background: #fff8fc;
             font-size: 15px;
+            font-weight: 700;
+            color: #555555;
           }
 
           td.name {
             text-align: left;
-            padding-left: 10px;
-            padding-right: 6px;
-            font-size: 14px;
+            padding-left: 7px;
+            padding-right: 3px;
+            font-size: 13px;
             font-weight: 800;
-            color: #34244f;
-            background: #fffafd;
             text-overflow: ellipsis;
+            overflow: hidden;
+            white-space: nowrap;
           }
 
           td.total {
-            font-size: 21px;
+            font-size: 20px;
             font-weight: 900;
-            color: #514264;
-            background: #fffafd;
           }
 
           td.prod {
-            font-weight: 900;
+            padding: 8px 2px;
           }
 
           .prod-number {
             display: block;
-            font-size: 36px;
+            font-size: 34px;
             line-height: 1.15;
             font-weight: 900;
           }
 
-          .prod-unit {
-            display: block;
-            margin-top: 3px;
-            font-size: 12px;
-            font-weight: 700;
-          }
-
-          .prod-status {
-            display: inline-block;
-            margin-top: 4px;
-            font-size: 16px;
-            font-weight: 900;
-          }
-
           td.hour-cell {
-            font-size: 28px;
+            font-size: 23px;
             font-weight: 900;
-            padding: 15px 3px;
-          }
-
-          .status-icon {
-            margin-right: 3px;
-            font-size: 18px;
+            padding: 13px 2px;
           }
 
           .pass {
-            background: #e4fae9 !important;
-            color: #14783b !important;
+            background: #d9f2df;
+            color: #086b2a;
           }
 
           .fail {
-            background: #ffe2ed !important;
-            color: #d51e5b !important;
+            background: #f9dada;
+            color: #b00000;
           }
 
-          .empty {
-            background: #fff8fc;
-            color: transparent;
+          td.empty {
+            background: #ffffff;
+            color: #111111;
           }
 
-          tbody tr:last-child td {
-            border-bottom: none;
+          tbody tr:nth-child(even) td:not(.pass):not(.fail) {
+            background-color: #f5f5f5;
           }
 
-          tr td:last-child,
-          tr th:last-child {
-            border-right: none;
+          tbody tr:nth-child(even) td.empty {
+            background: #ffffff;
           }
 
           .footer {
             display: flex;
-            align-items: center;
             justify-content: space-between;
-            gap: 16px;
-            margin-top: 20px;
-            padding: 17px 22px;
-            border: 2px solid #f7bad7;
-            border-radius: 22px;
-            background: linear-gradient(100deg, #fff0f7, #ffe0ef);
-          }
-
-          .footer-summary {
-            font-size: 19px;
-            font-weight: 800;
-            color: #34244f;
-          }
-
-          .footer-summary strong {
-            color: #e72e88;
-            font-size: 34px;
-          }
-
-          .footer-note {
-            color: #bc4383;
-            font-size: 17px;
-            font-weight: 800;
-            white-space: nowrap;
-          }
-
-          .decoration {
+            align-items: center;
             margin-top: 15px;
-            text-align: right;
-            color: #d94d98;
-            font-size: 17px;
-            font-weight: 800;
+            padding-top: 12px;
+            border-top: 1px solid #aaaaaa;
+            color: #555555;
+            font-size: 13px;
+            font-weight: 700;
           }
         </style>
       </head>
 
       <body>
-        <div class="container">
+        <div class="report">
 
           <div class="header">
-            <div class="title">
-              💗 ${escapeHtml(title)}
+            <div>
+              <div class="title">${escapeHtml(String(title))}</div>
+              <div class="period">
+                Thời gian: ${escapeHtml(periodLabel)}
+              </div>
             </div>
 
             <div class="kpi-badge">
-              🎯 KPI: ${WMS_TARGET} SP/giờ
+              KPI: ${formatNumber(WMS_TARGET)} SP/GIỜ
             </div>
           </div>
 
-          <div class="period">
-            ♡ ${escapeHtml(period)} ♡
-          </div>
-
-          <div class="subtitle">
-            Ngày: ${escapeHtml(report.date)}
-            &nbsp; | &nbsp;
-            ${escapeHtml(subtitle)}
-          </div>
-
           <div class="summary">
-
-            <div class="summary-card total-card">
-              <div class="summary-label">📦 Tổng sản lượng</div>
+            <div class="summary-card">
+              <div class="summary-label">TỔNG SẢN LƯỢNG</div>
               <div class="summary-value">
                 ${formatNumber(summaryTotal)}
               </div>
             </div>
 
-            <div class="summary-card pass-card">
-              <div class="summary-label">✓ Đạt KPI</div>
+            <div class="summary-card">
+              <div class="summary-label">ĐẠT KPI</div>
               <div class="summary-value green">
-                ${formatNumber(achievedCount)}
+                ${formatNumber(summaryAchieved)}
               </div>
             </div>
 
-            <div class="summary-card fail-card">
-              <div class="summary-label">✕ Chưa đạt KPI</div>
+            <div class="summary-card">
+              <div class="summary-label">CHƯA ĐẠT KPI</div>
               <div class="summary-value red">
-                ${formatNumber(belowCount)}
+                ${formatNumber(summaryBelow)}
               </div>
             </div>
-
           </div>
 
-          <div class="legend">
-            <div class="legend-item legend-pass">🟢 Đạt KPI</div>
-            <div class="legend-item legend-fail">💗 Chưa đạt KPI</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>STT</th>
+                  <th>Picker</th>
+                  <th>TỔNG</th>
+                  <th>PROD</th>
+                  ${hourlyHeaders}
+                </tr>
+              </thead>
+
+              <tbody>
+                ${employeeRows}
+              </tbody>
+            </table>
           </div>
-
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>PICKER</th>
-                <th>TỔNG</th>
-                <th>PROD</th>
-                ${hourlyHeaders}
-              </tr>
-            </thead>
-
-            <tbody>
-              ${
-                rows ||
-                `<tr><td colspan="${columnCount}">Không có dữ liệu</td></tr>`
-              }
-            </tbody>
-          </table>
 
           <div class="footer">
-            <div class="footer-summary">
-              🏆 Tổng kết:
-              <strong>${formatNumber(achievedCount)} / ${formatNumber(
-                individual ? 1 : report.received_staff
-              )}</strong>
-              nhân viên đạt KPI
-            </div>
-
-            <div class="footer-note">
-              💗 Cố gắng nhé!
-            </div>
-          </div>
-
-          <div class="decoration">
-            🌸 PROD PICK | Chúc cả đội làm việc hiệu quả 🌸
+            <span>Tổng nhân viên: ${formatNumber(summaryStaff)}</span>
+            <span>PROD PICK REPORT</span>
           </div>
 
         </div>
@@ -1235,35 +1189,46 @@ async function createPickReportImage(employees, report, title, individual = fals
     `;
 
     page = await browser.newPage({
-      viewport: { width: 1900, height: 1400 },
+      viewport: {
+        width: 1900,
+        height: 1400
+      },
       deviceScaleFactor: 2
     });
 
     page.setDefaultTimeout(30000);
 
     await page.setContent(html, {
-      waitUntil: "domcontentloaded"
+      waitUntil: "networkidle",
+      timeout: 30000
     });
 
-    const image = await page.locator("body").screenshot({
+    const imageBuffer = await page.locator("body").screenshot({
       type: "png",
       fullPage: true,
       animations: "disabled"
     });
 
-    if (image.length > 3500000) {
-      throw new Error("Ảnh báo cáo quá lớn để gửi qua SeaTalk.");
+    if (imageBuffer.length > 3500000) {
+      throw new Error(
+        `Ảnh báo cáo quá dung lượng: ${imageBuffer.length} bytes`
+      );
     }
 
-    return image;
+    return imageBuffer;
+
+  } catch (error) {
+    console.error("CREATE PICK REPORT IMAGE ERROR:", error);
+    throw error;
 
   } finally {
     if (page) {
-      await page.close().catch(() => {});
+      await page.close().catch(error => {
+        console.error("PAGE CLOSE ERROR:", error.message);
+      });
     }
   }
 }
-
 
 // ==================================================
 // 13. MANUAL REPORT: TEAM OR INDIVIDUAL
