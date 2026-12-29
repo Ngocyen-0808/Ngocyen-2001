@@ -1,0 +1,39 @@
+
+name: Build Picker Tool EXE
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "picker_tool_local.py"
+      - "requirements.txt"
+      - ".github/workflows/build-windows.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build EXE
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name PickerTool picker_tool_local.py
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: PickerTool-Windows
+          path: dist/PickerTool.exe
+          retention-days: 30
