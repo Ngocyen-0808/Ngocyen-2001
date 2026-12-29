@@ -731,6 +731,9 @@ async function getWmsProdPickOneHour(
 // ==================================================
 // 12. CREATE REPORT PNG
 // ==================================================
+
+// 12. CREATE REPORT PNG
+// ==================================================
 async function createPickReportImage(employees, report, title, individual = false) {
   const browser = await getBrowser();
   let page = null;
@@ -774,7 +777,9 @@ async function createPickReportImage(employees, report, title, individual = fals
       return `
         <tr>
           <td class="number">${index + 1}</td>
-          <td class="name">${escapeHtml(person.name)}</td>
+          <td class="name" title="${escapeHtml(person.name)}">
+            ${escapeHtml(person.name)}
+          </td>
           <td class="total">${formatNumber(person.total)}</td>
           <td class="prod ${prodClass}">
             <span class="prod-number">${formatNumber(person.productivity)}</span>
@@ -920,7 +925,7 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           .summary-value {
-            font-size: 29px;
+            font-size: 36px;
             font-weight: 900;
             color: #34244f;
           }
@@ -961,7 +966,7 @@ async function createPickReportImage(employees, report, title, individual = fals
             width: 100%;
             border-collapse: separate;
             border-spacing: 0;
-            table-layout: auto;
+            table-layout: fixed;
             border: 2px solid #f5bad7;
             border-radius: 18px;
             overflow: hidden;
@@ -969,95 +974,105 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           th, td {
-            padding: 13px 9px;
+            padding: 13px 5px;
             text-align: center;
             border-right: 1px solid #f3d5e3;
             border-bottom: 1px solid #f3d5e3;
             white-space: nowrap;
+            overflow: hidden;
           }
 
           th {
-            padding: 16px 8px;
+            padding: 16px 5px;
             background: #f34c9c;
             color: white;
             font-size: 16px;
             font-weight: 900;
           }
 
-          th:first-child {
-            width: 48px;
+          th:first-child,
+          td.number {
+            width: 45px;
           }
 
-          th:nth-child(2) {
-            min-width: 175px;
+          th:nth-child(2),
+          td.name {
+            width: 145px;
           }
 
-          th:nth-child(3) {
-            min-width: 95px;
+          th:nth-child(3),
+          td.total {
+            width: 100px;
           }
 
-          th:nth-child(4) {
-            min-width: 125px;
+          th:nth-child(4),
+          td.prod {
+            width: 135px;
           }
 
           th.hour-head {
-            min-width: 105px;
+            min-width: 0;
           }
 
           td.number {
             color: #80647a;
             font-weight: 700;
             background: #fff8fc;
+            font-size: 15px;
           }
 
           td.name {
             text-align: left;
-            padding-left: 13px;
-            font-size: 15px;
+            padding-left: 10px;
+            padding-right: 6px;
+            font-size: 14px;
             font-weight: 800;
             color: #34244f;
             background: #fffafd;
+            text-overflow: ellipsis;
           }
 
           td.total {
-            font-size: 17px;
-            font-weight: 800;
+            font-size: 21px;
+            font-weight: 900;
             color: #514264;
             background: #fffafd;
           }
 
           td.prod {
-            min-width: 125px;
             font-weight: 900;
           }
 
           .prod-number {
             display: block;
-            font-size: 25px;
-            line-height: 1.1;
+            font-size: 36px;
+            line-height: 1.15;
+            font-weight: 900;
           }
 
           .prod-unit {
             display: block;
             margin-top: 3px;
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 700;
           }
 
           .prod-status {
             display: inline-block;
             margin-top: 4px;
-            font-size: 14px;
-          }
-
-          td.hour-cell {
-            font-size: 21px;
+            font-size: 16px;
             font-weight: 900;
           }
 
+          td.hour-cell {
+            font-size: 28px;
+            font-weight: 900;
+            padding: 15px 3px;
+          }
+
           .status-icon {
-            margin-right: 4px;
-            font-size: 17px;
+            margin-right: 3px;
+            font-size: 18px;
           }
 
           .pass {
@@ -1104,7 +1119,7 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           .footer-summary strong {
             color: #e72e88;
-            font-size: 31px;
+            font-size: 34px;
           }
 
           .footer-note {
@@ -1248,6 +1263,7 @@ async function createPickReportImage(employees, report, title, individual = fals
     }
   }
 }
+
 
 // ==================================================
 // 13. MANUAL REPORT: TEAM OR INDIVIDUAL
