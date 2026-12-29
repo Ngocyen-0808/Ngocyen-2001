@@ -25,6 +25,8 @@ let browserPromise = null;
 let seatalkToken = "";
 let seatalkTokenExpiry = 0;
 let lastScheduledReportKey = "";
+let scheduledReportInFlight = false;
+const scheduledReportProgress = new Map();
 const processedMessageIds = new Map();
 
 // ==================================================
@@ -274,18 +276,18 @@ async function getSeaTalkToken() {
 
 async function sendBotMessage(message, threadId = null) {
   const token = await getSeaTalkToken();
+  const normalizedThreadId = threadId ? String(threadId).trim() : "";
 
   const payload = {
     group_id: SEATALK_GROUP_ID,
+    ...(normalizedThreadId ? { thread_id: normalizedThreadId } : {}),
     message
   };
 
-  if (threadId) {
-    payload.thread_id = threadId;
-  }
-
   console.log("========== SEATALK SEND ==========");
-  console.log("THREAD ID:", threadId || "(gửi ngoài nhóm)");
+  console.log("SEND MODE:", normalizedThreadId ? "THREAD REPLY" : "GROUP MESSAGE");
+  console.log("THREAD ID:", normalizedThreadId || "(gửi ngoài nhóm)");
+  console.log("MESSAGE TAG:", message?.tag || "unknown");
 
   const response = await fetch(
     "https://openapi.seatalk.io/messaging/v2/group_chat",
@@ -299,52 +301,66 @@ async function sendBotMessage(message, threadId = null) {
     }
   );
 
-  const result = await response.json();
+  const responseText = await response.text();
+  let result;
+  try {
+    result = responseText ? JSON.parse(responseText) : {};
+  } catch {
+    result = { raw_response: responseText };
+  }
 
   console.log("SEND HTTP STATUS:", response.status);
   console.log("SEND RESPONSE:", JSON.stringify(result));
 
   if (!response.ok || Number(result.code) !== 0) {
-    throw new Error(
-      "Bot gửi tin thất bại: " + JSON.stringify(result)
-    );
+    throw new Error("Bot gửi tin thất bại: " + JSON.stringify(result));
   }
 
-  // Kiểm tra tin nhắn có thực sự nằm trong Thread không
-  if (threadId && result.message_id) {
+  // SeaTalk quy định thread_id là ID của tin nhắn gốc (root message).
+  // Đọc lại Thread để đối chiếu message_id vừa gửi; bước kiểm tra không
+  // làm hỏng kết quả gửi nếu API đọc Thread tạm thời lỗi.
+  if (normalizedThreadId && result.message_id) {
     try {
       const checkUrl =
         "https://openapi.seatalk.io/messaging/v2/group_chat/get_thread_by_thread_id" +
         `?group_id=${encodeURIComponent(SEATALK_GROUP_ID)}` +
-        `&thread_id=${encodeURIComponent(threadId)}`;
+        `&thread_id=${encodeURIComponent(normalizedThreadId)}`;
 
       const checkResponse = await fetch(checkUrl, {
         method: "GET",
-        headers: {
-          "Authorization": `Bearer ${token}`
-        }
+        headers: { "Authorization": `Bearer ${token}` }
       });
-
       const checkText = await checkResponse.text();
+      let checkResult;
+      try {
+        checkResult = checkText ? JSON.parse(checkText) : {};
+      } catch {
+        checkResult = { raw_response: checkText };
+      }
 
-      const isInThread = checkText.includes(result.message_id);
+      const threadMessages = Array.isArray(checkResult.messages)
+        ? checkResult.messages
+        : Array.isArray(checkResult.data?.messages)
+          ? checkResult.data.messages
+          : [];
+      const foundInThread = threadMessages.some(
+        item => String(item?.message_id || "") === String(result.message_id)
+      );
 
       console.log("========== THREAD CHECK ==========");
       console.log("CHECK HTTP STATUS:", checkResponse.status);
-      console.log("THREAD ID:", threadId);
+      console.log("CHECK API CODE:", checkResult.code);
+      console.log("THREAD ID:", normalizedThreadId);
       console.log("SENT MESSAGE ID:", result.message_id);
-      console.log(
-        "MESSAGE FOUND IN THREAD:",
-        isInThread ? "YES" : "NO"
-      );
-      
-   console.log("THREAD CHECK RESPONSE:", checkText);
-      
+      console.log("THREAD MESSAGE COUNT:", threadMessages.length);
+      console.log("MESSAGE FOUND IN THREAD:", foundInThread ? "YES" : "NO");
+      if (!checkResponse.ok || Number(checkResult.code) !== 0) {
+        console.warn("Không xác minh được Thread từ API:", JSON.stringify(checkResult));
+      } else if (!foundInThread) {
+        console.warn("SeaTalk nhận lệnh gửi nhưng chưa tìm thấy message_id trong danh sách Thread.");
+      }
     } catch (checkError) {
-      console.error(
-        "THREAD CHECK FAILED:",
-        checkError.message
-      );
+      console.error("THREAD CHECK FAILED:", checkError.message);
     }
   }
 
@@ -419,7 +435,6 @@ app.post("/callback", (req, res) => {
   const eventType = body?.event_type;
   console.log("========== SEATALK CALLBACK ==========");
   console.log("Event:", eventType);
-console.log("FULL CALLBACK:", JSON.stringify(body));
   // SeaTalk callback URL verification.
   if (eventType === "event_verification") {
     const challenge = body?.event?.seatalk_challenge;
@@ -437,7 +452,6 @@ console.log("FULL CALLBACK:", JSON.stringify(body));
 
   const event = body?.event || {};
   const message = event.message || {};
-console.log("RAW SEATALK MESSAGE:", JSON.stringify(message));
   if (event.group_id !== SEATALK_GROUP_ID) {
     return res.status(200).json({ success: true, ignored: true });
   }
@@ -448,14 +462,17 @@ console.log("RAW SEATALK MESSAGE:", JSON.stringify(message));
     return res.status(200).json({ success: true, duplicate: true });
   }
 
- const command = extractCommand(message);
+  const command = extractCommand(message);
 
-const replyThreadId = message.thread_id || message.message_id || null;
+  // Trong callback của tin nhắn gốc, thread_id có thể rỗng: khi đó dùng
+  // message_id của chính tin nhắn gốc để mở/reply vào Thread đó.
+  // Nếu người dùng mention bot ngay trong một Thread có sẵn, ưu tiên thread_id.
+  const replyThreadId = String(message.thread_id || message.message_id || "").trim() || null;
 
-console.log("MESSAGE ID:", message.message_id);
-console.log("MESSAGE THREAD ID:", message.thread_id || "(rỗng)");
-console.log("SELECTED THREAD ID:", replyThreadId || "(không có)");
-  console.log("Reply Thread ID:", replyThreadId || "(không có)");
+  console.log("MESSAGE ID:", message.message_id || "(không có)");
+  console.log("MESSAGE THREAD ID:", message.thread_id || "(rỗng)");
+  console.log("ROOT MESSAGE FALLBACK:", message.thread_id ? "không dùng" : (message.message_id || "(không có)"));
+  console.log("SELECTED THREAD ID:", replyThreadId || "(không có)");
 
   res.status(200).json({ success: true, received: true });
 
@@ -987,13 +1004,30 @@ async function sendPickReport(command, threadId = null) {
     !isTeam
   );
 
-  // Tin nhắn kiểm tra tạm thời để xác định SeaTalk có đưa chữ vào Thread không.
-  await sendBotText(
-    "KIỂM TRA GỬI TIN VÀO THREAD - PROD PICK",
-    threadId
-  );
+  // Gửi phần tóm tắt và ảnh báo cáo vào CÙNG một Thread.
+  // Với yêu cầu từ tin nhắn gốc, threadId chính là message_id của tin nhắn gốc;
+  // với yêu cầu nằm trong Thread có sẵn, dùng message.thread_id từ callback.
+  const summaryLines = [
+    `BÁO CÁO PROD PICK${isTeam ? " TOÀN ĐỘI" : ` - ${employees[0].name}`}`,
+    `Thời gian: ${report.period || "6 giờ gần nhất"}`,
+    `KPI: ${WMS_TARGET} sản phẩm/giờ`
+  ];
 
-  // Gửi ảnh báo cáo.
+  if (isTeam) {
+    summaryLines.push(
+      `Tổng sản lượng: ${formatNumber(report.team_total)}`,
+      `Nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`
+    );
+  } else {
+    const person = employees[0];
+    summaryLines.push(
+      `Nhân viên: ${person.name}`,
+      `Tổng sản lượng: ${formatNumber(person.total)}`,
+      `Prod: ${formatNumber(person.productivity)} sản phẩm/giờ | ${person.productivity >= WMS_TARGET ? "ĐẠT KPI" : "CHƯA ĐẠT KPI"}`
+    );
+  }
+
+  await sendBotText(summaryLines.join("\n"), threadId);
   await sendBotImage(image, threadId);
 }
 
@@ -1002,17 +1036,34 @@ async function sendPickReport(command, threadId = null) {
 // ==================================================
 
 async function sendScheduledHourlyReport() {
+  if (!AUTO_REPORT_ENABLED) return;
+
   const now = new Date();
   const parts = getVietnamParts(now);
 
-  if (parts.minute !== 5) return;
+  // Báo cáo giờ trước được kích hoạt từ phút 05. Nếu Render khởi động lại
+  // sau phút 05 trong cùng giờ, scheduler vẫn có thể chạy bù thay vì bỏ lỡ.
+  if (parts.minute < 5) return;
 
   const hourRange = getPreviousCompletedHourRange(now);
   const reportKey = `${parts.year}-${parts.month}-${parts.day}-${parts.hour}`;
 
-  if (lastScheduledReportKey === reportKey) return;
+  const progress = scheduledReportProgress.get(reportKey) || {
+    textSent: false,
+    imageSent: false,
+    complete: false,
+    lastAttemptAt: 0,
+    errorNoticeSent: false
+  };
 
-  lastScheduledReportKey = reportKey;
+  if (progress.complete || scheduledReportInFlight) return;
+
+  // Tránh gọi WMS liên tục khi có lỗi; thử lại sau 60 giây trong cùng giờ.
+  if (Date.now() - progress.lastAttemptAt < 60000) return;
+
+  progress.lastAttemptAt = Date.now();
+  scheduledReportProgress.set(reportKey, progress);
+  scheduledReportInFlight = true;
 
   try {
     console.log(`Bắt đầu báo cáo tự động PROD PICK: ${reportKey}`);
@@ -1020,15 +1071,7 @@ async function sendScheduledHourlyReport() {
     const report = await getWmsProdPickOneHour(hourRange);
     const hourLabel = report.hour_labels[0];
 
-    await sendBotText(
-      `BÁO CÁO PROD PICK GIỜ ${hourLabel}\n` +
-      `KPI: ${WMS_TARGET} sản phẩm/giờ\n` +
-      `Tổng sản lượng: ${formatNumber(report.team_total)}\n` +
-      `Nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`,
-      null,
-      true
-    );
-
+    // Tạo ảnh trước khi gửi thông báo để tránh gửi @all nếu việc tạo ảnh lỗi.
     const image = await createPickReportImage(
       report.employees,
       report,
@@ -1036,18 +1079,52 @@ async function sendScheduledHourlyReport() {
       false
     );
 
-    await sendBotImage(image);
-    console.log(`Đã gửi báo cáo tự động giờ ${hourLabel}.`);
+    if (!progress.textSent) {
+      await sendBotText(
+        `BÁO CÁO PROD PICK GIỜ ${hourLabel}\n` +
+        `KPI: ${WMS_TARGET} sản phẩm/giờ\n` +
+        `Tổng sản lượng: ${formatNumber(report.team_total)}\n` +
+        `Nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`,
+        null,
+        true
+      );
+      progress.textSent = true;
+      scheduledReportProgress.set(reportKey, progress);
+    }
+
+    if (!progress.imageSent) {
+      await sendBotImage(image);
+      progress.imageSent = true;
+      scheduledReportProgress.set(reportKey, progress);
+    }
+
+    progress.complete = true;
+    lastScheduledReportKey = reportKey;
+    scheduledReportProgress.set(reportKey, progress);
+
+    // Giữ map gọn, chỉ cần trạng thái của vài giờ gần nhất.
+    for (const key of scheduledReportProgress.keys()) {
+      if (key !== reportKey) scheduledReportProgress.delete(key);
+    }
+
+    console.log(`Đã gửi đầy đủ báo cáo tự động giờ ${hourLabel}.`);
   } catch (error) {
     console.error("Lỗi báo cáo tự động PROD PICK:", error);
 
-    try {
-      await sendBotText(
-        `Không tạo được báo cáo PROD PICK giờ tự động.\nLỗi: ${error.message}`
-      );
-    } catch (sendError) {
-      console.error("Không gửi được thông báo lỗi tự động:", sendError.message);
+    if (!progress.errorNoticeSent) {
+      try {
+        await sendBotText(
+          `Báo cáo PROD PICK tự động đang gặp lỗi, hệ thống sẽ thử lại.\nLỗi: ${error.message}`
+        );
+        progress.errorNoticeSent = true;
+      } catch (sendError) {
+        console.error("Không gửi được thông báo lỗi tự động:", sendError.message);
+      }
     }
+
+    scheduledReportProgress.set(reportKey, progress);
+  } finally {
+    scheduledReportInFlight = false;
   }
 }
 
@@ -1058,10 +1135,11 @@ if (AUTO_REPORT_ENABLED) {
     });
   }, AUTO_REPORT_CHECK_MS);
 
-  console.log("Automatic hourly report: enabled (minute 05, Vietnam time)");
+  console.log("Automatic hourly report: enabled (minute 05, Vietnam time; retry enabled)");
 } else {
   console.log("Automatic hourly report: disabled");
 }
+
 // ==================================================
 // 15. API: WMS PICK REPORT
 // ==================================================
