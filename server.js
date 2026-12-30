@@ -10,7 +10,7 @@ const app = express();
 const PORT = process.env.PORT || 10000;
 const RENDER_KEY = process.env.RENDER_KEY || "";
 
-const WMS_TARGET = 217;
+const WMS_TARGET = 220;
 const WMS_PAGE_SIZE = 20;
 const REPORT_HOURS = 6;
 const AUTO_REPORT_ENABLED = process.env.AUTO_REPORT_ENABLED !== "false";
