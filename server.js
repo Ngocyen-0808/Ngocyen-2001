@@ -730,10 +730,10 @@ async function getWmsProdPickOneHour(
 }
 
 
+
 // ==================================================
 // 12. CREATE REPORT PNG
 // ==================================================
-
 async function createPickReportImage(employees, report, title, individual = false) {
   const browser = await getBrowser();
   let page = null;
@@ -743,24 +743,55 @@ async function createPickReportImage(employees, report, title, individual = fals
       ? report.hour_labels
       : [];
 
-    // Tạo tiêu đề các cột giờ
+    // Chỉ có 1 giờ thì xác định là báo cáo từng giờ.
+    const isHourlyReport = hourLabels.length === 1;
+
+    // Tiêu đề cột giờ.
+    const hourlyLabel = isHourlyReport
+      ? `${hourLabels[0]} CÓ ITEM`
+      : "";
+
+    // Tạo tiêu đề các cột giờ cho báo cáo 6 giờ.
     const hourlyHeaders = hourLabels
-      .map(hour => `<th class="hour-head">${escapeHtml(hour)}</th>`)
+      .map(hour => `<th>${escapeHtml(hour)}</th>`)
       .join("");
 
-    // Tạo dữ liệu từng nhân viên
+    // Tạo dữ liệu từng nhân viên.
     const rows = employees.map((person, index) => {
-      const lastActiveIndex = getLastActiveHourIndex(
-        person.hourly || []
-      );
+      const hourly = Array.isArray(person.hourly)
+        ? person.hourly
+        : [];
+
+      // ==========================================
+      // BÁO CÁO TỪNG GIỜ
+      // Chỉ có NHÂN VIÊN và SẢN LƯỢNG GIỜ
+      // ==========================================
+      if (isHourlyReport) {
+        const value = toSafeNumber(hourly[0]);
+        const cellClass = value >= WMS_TARGET ? "pass" : "fail";
+
+        return `
+          <tr>
+            <td class="name">${escapeHtml(person.name)}</td>
+            <td class="${cellClass} hourly-value">
+              ${formatNumber(value)}
+            </td>
+          </tr>
+        `;
+      }
+
+      // ==========================================
+      // BÁO CÁO 6 GIỜ
+      // Giữ nguyên #, NHÂN VIÊN, TỔNG, PROD
+      // và các cột giờ.
+      // ==========================================
+      const lastActiveIndex = getLastActiveHourIndex(hourly);
 
       const hourlyCells = hourLabels.map((_, hourIndex) => {
-        const value = toSafeNumber(
-          person.hourly?.[hourIndex]
-        );
+        const value = toSafeNumber(hourly[hourIndex]);
 
         if (hourIndex > lastActiveIndex) {
-          return `<td class="empty hour-cell"></td>`;
+          return `<td class="empty"></td>`;
         }
 
         const cellClass = value >= WMS_TARGET
@@ -768,7 +799,7 @@ async function createPickReportImage(employees, report, title, individual = fals
           : "fail";
 
         return `
-          <td class="${cellClass} hour-cell">
+          <td class="${cellClass}">
             ${formatNumber(value)}
           </td>
         `;
@@ -781,30 +812,24 @@ async function createPickReportImage(employees, report, title, individual = fals
       return `
         <tr>
           <td class="rank">${index + 1}</td>
-
-          <td class="name">
-            ${escapeHtml(person.name)}
-          </td>
-
-          <td class="total">
-            ${formatNumber(person.total)}
-          </td>
-
-          <td class="prod ${prodClass}">
+          <td class="name">${escapeHtml(person.name)}</td>
+          <td class="total">${formatNumber(person.total)}</td>
+          <td class="${prodClass}">
             ${formatNumber(person.productivity)}
           </td>
-
           ${hourlyCells}
         </tr>
       `;
     }).join("");
 
-    // Thông tin phụ
-    const subtitle = individual
-      ? `Nhân viên: ${employees[0]?.name || ""}`
-      : `Tổng nhân viên: ${report.received_staff}
-         | Đạt KPI: ${report.achieved_staff}
-         | Chưa đạt: ${report.below_target_staff}`;
+    // ==========================================
+    // THÔNG TIN PHỤ
+    // ==========================================
+    const subtitle = isHourlyReport
+      ? `KPI: ${WMS_TARGET} sản phẩm/giờ`
+      : individual
+        ? `Nhân viên: ${employees[0]?.name || ""}`
+        : `Tổng nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`;
 
     const period = report.period || "6 giờ gần nhất";
 
@@ -820,7 +845,64 @@ async function createPickReportImage(employees, report, title, individual = fals
       ? (employees[0]?.productivity < WMS_TARGET ? 1 : 0)
       : report.below_target_staff;
 
-    // Nội dung HTML
+    // ==========================================
+    // KHUNG TỔNG QUAN
+    // Chỉ hiển thị ở báo cáo 6 giờ.
+    // ==========================================
+    const summaryHtml = isHourlyReport
+      ? ""
+      : `
+        <div class="summary">
+          <div class="summary-card">
+            <div class="summary-label">Tổng sản lượng</div>
+            <div class="summary-value">
+              ${formatNumber(summaryTotal)}
+            </div>
+          </div>
+
+          <div class="summary-card">
+            <div class="summary-label">Đạt KPI</div>
+            <div class="summary-value green">
+              ${formatNumber(achievedCount)}
+            </div>
+          </div>
+
+          <div class="summary-card">
+            <div class="summary-label">Chưa đạt KPI</div>
+            <div class="summary-value red">
+              ${formatNumber(belowCount)}
+            </div>
+          </div>
+        </div>
+      `;
+
+    // ==========================================
+    // TIÊU ĐỀ BẢNG
+    // ==========================================
+    const tableHeaders = isHourlyReport
+      ? `
+        <tr>
+          <th class="name-head">NHÂN VIÊN</th>
+          <th class="hour-head">${escapeHtml(hourlyLabel)}</th>
+        </tr>
+      `
+      : `
+        <tr>
+          <th>#</th>
+          <th class="name-head">NHÂN VIÊN</th>
+          <th>TỔNG</th>
+          <th>PROD</th>
+          ${hourlyHeaders}
+        </tr>
+      `;
+
+    const emptyColspan = isHourlyReport
+      ? 2
+      : 4 + hourLabels.length;
+
+    // ==========================================
+    // HTML REPORT
+    // ==========================================
     const html = `
       <!doctype html>
       <html>
@@ -835,34 +917,29 @@ async function createPickReportImage(employees, report, title, individual = fals
           body {
             margin: 0;
             padding: 28px;
-            font-family: Arial, Helvetica, sans-serif;
+            font-family: Arial, "Noto Sans", sans-serif;
             background: #eef2f7;
-            color: #0f172a;
-            -webkit-font-smoothing: antialiased;
-            text-rendering: geometricPrecision;
+            color: #111827;
           }
 
           .container {
             background: #ffffff;
             padding: 26px;
-            border-radius: 16px;
-            width: max-content;
-            min-width: 100%;
+            border-radius: 18px;
           }
 
           .title {
             font-size: 34px;
             font-weight: 900;
-            margin-bottom: 16px;
-            color: #0f172a;
-            letter-spacing: 0.3px;
+            margin-bottom: 14px;
+            color: #111827;
           }
 
           .subtitle {
             font-size: 18px;
             font-weight: 600;
-            margin-bottom: 12px;
-            color: #334155;
+            margin-bottom: 10px;
+            color: #475569;
             line-height: 1.5;
           }
 
@@ -874,23 +951,22 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           .summary-card {
             flex: 1;
-            padding: 17px;
-            border-radius: 12px;
+            padding: 16px;
+            border-radius: 14px;
             background: #f1f5f9;
-            border: 1px solid #dbe3ed;
           }
 
           .summary-label {
             font-size: 15px;
             font-weight: 700;
-            color: #475569;
-            margin-bottom: 8px;
+            color: #64748b;
+            margin-bottom: 7px;
           }
 
           .summary-value {
-            font-size: 28px;
+            font-size: 27px;
             font-weight: 900;
-            color: #0f172a;
+            color: #111827;
           }
 
           .green {
@@ -898,7 +974,7 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           .red {
-            color: #b91c1c;
+            color: #dc2626;
           }
 
           table {
@@ -911,159 +987,128 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           th,
           td {
-            border: 1.5px solid #94a3b8;
-            border-radius: 9px;
-            padding: 12px 10px;
+            border: 1px solid #cbd5e1;
+            padding: 13px 12px;
             text-align: center;
             white-space: nowrap;
-            overflow: hidden;
-            font-size: 17px;
+            border-radius: 9px;
             font-weight: 800;
-            color: #0f172a;
-            line-height: 1.35;
           }
 
           th {
             background: #1e293b;
             color: #ffffff;
-            border-color: #1e293b;
-            font-size: 15px;
+            font-size: 16px;
             font-weight: 900;
-            padding: 13px 10px;
-          }
-
-          th.hour-head {
-            min-width: 85px;
-          }
-
-          td.rank {
-            min-width: 48px;
-            font-weight: 800;
-            background: #f1f5f9;
           }
 
           td.name {
             text-align: left;
-            font-weight: 900;
-            font-size: 17px;
+            font-weight: 800;
             min-width: 205px;
             background: #f8fafc;
-            color: #0f172a;
+            color: #111827;
+          }
+
+          th.name-head {
+            text-align: left;
+            min-width: 205px;
+          }
+
+          th.hour-head {
+            min-width: 160px;
+          }
+
+          td.hourly-value {
+            font-size: 19px;
+            min-width: 160px;
           }
 
           td.total {
-            min-width: 90px;
-            font-size: 17px;
             font-weight: 900;
+          }
+
+          td.rank {
+            min-width: 45px;
             background: #f1f5f9;
           }
 
-          td.prod {
-            min-width: 105px;
-            font-size: 18px;
-            font-weight: 900;
-          }
-
-          td.hour-cell {
-            min-width: 85px;
-            font-size: 17px;
-            font-weight: 900;
-          }
-
           .pass {
-            background: #bbf7d0 !important;
-            color: #14532d !important;
-            border-color: #4ade80 !important;
+            background: #dcfce7 !important;
+            color: #166534 !important;
+            font-weight: 900;
           }
 
           .fail {
-            background: #fecaca !important;
-            color: #7f1d1d !important;
-            border-color: #f87171 !important;
+            background: #fee2e2 !important;
+            color: #991b1b !important;
+            font-weight: 900;
           }
 
           .empty {
-            background: #f8fafc !important;
-            border-color: #cbd5e1 !important;
-            color: transparent !important;
+            background: #f8fafc;
+            color: transparent;
+          }
+
+          tbody tr:nth-child(even) td:not(.pass):not(.fail) {
+            background: #f1f5f9;
           }
 
           .footer {
             margin-top: 18px;
             font-size: 15px;
             font-weight: 700;
-            color: #475569;
+            color: #64748b;
           }
+
+          /* Báo cáo từng giờ */
+          .hourly-report table {
+            width: 100%;
+            max-width: 850px;
+            margin: 0 auto;
+          }
+
+          .hourly-report td.name {
+            width: 65%;
+          }
+
+          .hourly-report td.hourly-value {
+            width: 35%;
+          }
+
         </style>
       </head>
 
       <body>
-        <div class="container">
+        <div class="container ${isHourlyReport ? "hourly-report" : ""}">
 
           <div class="title">
             ${escapeHtml(title)}
           </div>
 
           <div class="subtitle">
-            Ngày: ${escapeHtml(report.date)}
+            Ngày: ${escapeHtml(report.date || "")}
             | Thời gian: ${escapeHtml(period)}
             | KPI: ${WMS_TARGET} sản phẩm/giờ
           </div>
 
-          <div class="subtitle">
-            ${escapeHtml(subtitle)}
-          </div>
+          ${!isHourlyReport
+            ? `<div class="subtitle">${escapeHtml(subtitle)}</div>`
+            : ""
+          }
 
-          <div class="summary">
-
-            <div class="summary-card">
-              <div class="summary-label">
-                Tổng sản lượng
-              </div>
-
-              <div class="summary-value">
-                ${formatNumber(summaryTotal)}
-              </div>
-            </div>
-
-            <div class="summary-card">
-              <div class="summary-label">
-                Đạt KPI
-              </div>
-
-              <div class="summary-value green">
-                ${formatNumber(achievedCount)}
-              </div>
-            </div>
-
-            <div class="summary-card">
-              <div class="summary-label">
-                Chưa đạt KPI
-              </div>
-
-              <div class="summary-value red">
-                ${formatNumber(belowCount)}
-              </div>
-            </div>
-
-          </div>
+          ${summaryHtml}
 
           <table>
             <thead>
-              <tr>
-                <th>#</th>
-                <th>NHÂN VIÊN</th>
-                <th>TỔNG</th>
-                <th>PROD</th>
-                ${hourlyHeaders}
-              </tr>
+              ${tableHeaders}
             </thead>
 
             <tbody>
               ${
                 rows ||
                 `<tr>
-                  <td colspan="${4 + hourLabels.length}">
+                  <td colspan="${emptyColspan}">
                     Không có dữ liệu
                   </td>
                 </tr>`
@@ -1073,8 +1118,7 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           <div class="footer">
             PROD PICK | KPI ${WMS_TARGET}
-            | Ô xanh: đạt KPI
-            | Ô đỏ: dưới KPI
+            | Ô xanh: đạt KPI | Ô đỏ: dưới KPI
           </div>
 
         </div>
@@ -1082,10 +1126,12 @@ async function createPickReportImage(employees, report, title, individual = fals
       </html>
     `;
 
-    // Tạo trang độ phân giải cao
+    // ==========================================
+    // TẠO ẢNH PNG
+    // ==========================================
     page = await browser.newPage({
       viewport: {
-        width: 2200,
+        width: isHourlyReport ? 1100 : 2200,
         height: 1600
       },
       deviceScaleFactor: 2
@@ -1097,14 +1143,6 @@ async function createPickReportImage(employees, report, title, individual = fals
       waitUntil: "domcontentloaded"
     });
 
-    // Đợi trình duyệt hoàn tất render chữ
-    await page.evaluate(async () => {
-      if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready;
-      }
-    });
-
-    // Xuất ảnh PNG độ nét cao
     const image = await page.locator("body").screenshot({
       type: "png",
       fullPage: true,
@@ -1113,9 +1151,7 @@ async function createPickReportImage(employees, report, title, individual = fals
     });
 
     if (image.length > 3500000) {
-      throw new Error(
-        "Ảnh báo cáo quá lớn để gửi qua SeaTalk."
-      );
+      throw new Error("Ảnh báo cáo quá lớn để gửi qua SeaTalk.");
     }
 
     return image;
