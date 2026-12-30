@@ -12,7 +12,7 @@ const RENDER_KEY = process.env.RENDER_KEY || "";
 
 const WMS_TARGET = 220;
 const WMS_PAGE_SIZE = 20;
-const REPORT_HOURS = 6;
+const REPORT_HOURS = 12;
 const AUTO_REPORT_ENABLED = process.env.AUTO_REPORT_ENABLED !== "false";
 const AUTO_REPORT_CHECK_MS = 15000;
 
@@ -638,7 +638,7 @@ async function getWmsProdPickData() {
     task_type: 40,
     task_name: "PROD PICK",
     target: WMS_TARGET,
-    period: "6 giờ gần nhất",
+    period: "12 giờ gần nhất",
     hour_labels: timeRange.hourLabels,
     from_time: timeRange.from_time,
     to_time: timeRange.to_time,
