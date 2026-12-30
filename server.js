@@ -16,7 +16,7 @@ const REPORT_HOURS = 6;
 const AUTO_REPORT_ENABLED = process.env.AUTO_REPORT_ENABLED !== "false";
 const AUTO_REPORT_CHECK_MS = 15000;
 
-const SEATALK_GROUP_ID = "ODgwMjI2MzUxMDM5,OTQ1NDAwMzQ5Njk5";
+const SEATALK_GROUP_ID = "OTQ1NDAwMzQ5Njk5";
 
 const WMS_API =
   "https://wms.ssc.shopee.vn/mgmt/api/wms_pc/forward_wms_be/api/v2/openapi/mgmt/workspace/pc/data_wms__warehouse_operation_whs__outbound_productivity_info_ri";
