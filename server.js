@@ -134,20 +134,46 @@ function formatVietnamHour(unixSeconds) {
   }).format(new Date(unixSeconds * 1000));
 }
 
-function getVietnamSixHourRange() {
-  const now = new Date();
-  const currentHourStart = vietnamHourStartUnix(now);
-  const from_time = currentHourStart - (REPORT_HOURS - 1) * 3600;
-  const to_time = Math.floor(now.getTime() / 1000);
+function getCurrentShiftRange(date = new Date()) {
+  const parts = getVietnamParts(date);
+  const currentHourStart = vietnamHourStartUnix(date);
 
-  const hourLabels = [];
-  for (let i = 0; i < REPORT_HOURS; i++) {
-    hourLabels.push(`${formatVietnamHour(from_time + i * 3600)}:00`);
+  let from_time;
+  let shiftName;
+
+  if (parts.hour >= 6 && parts.hour < 18) {
+    // Ca ngày: bắt đầu từ 06:00
+    from_time = currentHourStart - (parts.hour - 6) * 3600;
+    shiftName = "CA NGÀY";
+  } else {
+    // Ca đêm: bắt đầu từ 18:00
+    const hoursSinceShiftStart =
+      parts.hour >= 18 ? parts.hour - 18 : parts.hour + 6;
+
+    from_time = currentHourStart - hoursSinceShiftStart * 3600;
+    shiftName = "CA ĐÊM";
   }
 
-  return { from_time, to_time, hourLabels };
-}
+  const to_time = Math.floor(date.getTime() / 1000);
 
+  const hourCount =
+    Math.floor((currentHourStart - from_time) / 3600) + 1;
+
+  const hourLabels = [];
+
+  for (let i = 0; i < hourCount; i++) {
+    hourLabels.push(
+      `${formatVietnamHour(from_time + i * 3600)}:00`
+    );
+  }
+
+  return {
+    from_time,
+    to_time,
+    hourLabels,
+    shiftName
+  };
+}
 function getPreviousCompletedHourRange(date = new Date()) {
   const currentHourStart = vietnamHourStartUnix(date);
   const from_time = currentHourStart - 3600;
@@ -604,17 +630,20 @@ async function getWmsDataByRange(fromTime, toTime) {
 // ==================================================
 
 async function getWmsProdPickData() {
-  const timeRange = getVietnamSixHourRange();
+  const timeRange = getCurrentShiftRange();
+
   const { allStaff, total } = await getWmsDataByRange(
     timeRange.from_time,
     timeRange.to_time
   );
 
+  const hourCount = timeRange.hourLabels.length;
+
   const employees = allStaff.map(person => ({
     name: person.local_staff_name || person.staff_name || "Không rõ tên",
     email: person.staff_email || "",
     station: person.station_name || "",
-    hourly: normalizeHourlyCounts(person.count_list, REPORT_HOURS),
+    hourly: normalizeHourlyCounts(person.count_list, hourCount),
     total: toSafeNumber(person.sum_count),
     productivity: toSafeNumber(person.productivity),
     manHour: toSafeNumber(person.man_hour)
@@ -622,23 +651,32 @@ async function getWmsProdPickData() {
 
   employees.sort((a, b) => b.productivity - a.productivity);
 
-  const teamHourly = Array(REPORT_HOURS).fill(0);
+  const teamHourly = Array(hourCount).fill(0);
+
   for (const person of employees) {
-    for (let hour = 0; hour < REPORT_HOURS; hour++) {
+    for (let hour = 0; hour < hourCount; hour++) {
       teamHourly[hour] += person.hourly[hour];
     }
   }
 
-  const teamTotal = employees.reduce((sum, person) => sum + person.total, 0);
-  const achieved = employees.filter(person => person.productivity >= WMS_TARGET).length;
+  const teamTotal = employees.reduce(
+    (sum, person) => sum + person.total,
+    0
+  );
+
+  const achieved = employees.filter(
+    person => person.productivity >= WMS_TARGET
+  ).length;
 
   return {
     success: true,
-    date: new Date().toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }),
+    date: new Date().toLocaleDateString("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh"
+    }),
     task_type: 40,
     task_name: "PROD PICK",
     target: WMS_TARGET,
-    period: "12 giờ gần nhất",
+    period: `${timeRange.shiftName}: ${timeRange.hourLabels[0]} đến hiện tại`,
     hour_labels: timeRange.hourLabels,
     from_time: timeRange.from_time,
     to_time: timeRange.to_time,
@@ -651,8 +689,6 @@ async function getWmsProdPickData() {
     employees
   };
 }
-
-
  // ==================================================
  // 11. BUILD PREVIOUS COMPLETED ONE-HOUR REPORT
  // ==================================================
