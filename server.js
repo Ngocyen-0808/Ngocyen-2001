@@ -743,197 +743,84 @@ async function createPickReportImage(employees, report, title, individual = fals
       ? report.hour_labels
       : [];
 
-    // Nhận diện báo cáo 1 giờ hay 6 giờ.
-    const isOneHourReport = hourLabels.length === 1;
+    // Tạo tiêu đề các cột giờ
+    const hourlyHeaders = hourLabels
+      .map(hour => `<th class="hour-head">${escapeHtml(hour)}</th>`)
+      .join("");
 
-    // Lấy số giờ để tạo tiêu đề, ví dụ 03:00 -> 3H CÓ ITEM.
-    const hourMatch = String(hourLabels[0] || "").match(/(\d{1,2})/);
-    const hourNumber = hourMatch
-      ? Number(hourMatch[1])
-      : "";
+    // Tạo dữ liệu từng nhân viên
+    const rows = employees.map((person, index) => {
+      const lastActiveIndex = getLastActiveHourIndex(
+        person.hourly || []
+      );
 
-    const oneHourHeader = `${hourNumber}H CÓ ITEM`;
-
-    // ==================================================
-    // BÁO CÁO 1 GIỜ: CHỈ 2 CỘT
-    // ==================================================
-
-    let tableHtml = "";
-    let subtitle = "";
-
-    if (isOneHourReport) {
-      const hourlyRows = employees.map(person => {
+      const hourlyCells = hourLabels.map((_, hourIndex) => {
         const value = toSafeNumber(
-          person.hourly?.[0] ?? person.total
+          person.hourly?.[hourIndex]
         );
 
-        const cellClass = value >= WMS_TARGET ? "pass" : "fail";
+        if (hourIndex > lastActiveIndex) {
+          return `<td class="empty hour-cell"></td>`;
+        }
 
-        return `
-          <tr>
-            <td class="hour-name">
-              ${escapeHtml(person.name)}
-            </td>
-            <td class="hour-value ${cellClass}">
-              ${formatNumber(value)}
-            </td>
-          </tr>
-        `;
-      }).join("");
-
-      tableHtml = `
-        <table class="hourly-only-table">
-          <thead>
-            <tr>
-              <th>NHÂN VIÊN</th>
-              <th>${escapeHtml(oneHourHeader)}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${
-              hourlyRows ||
-              `<tr><td colspan="2">Không có dữ liệu</td></tr>`
-            }
-          </tbody>
-        </table>
-      `;
-
-      subtitle = `
-        Ngày: ${escapeHtml(report.date)}
-        | KPI: ${WMS_TARGET} sản phẩm/giờ
-      `;
-    }
-
-    // ==================================================
-    // BÁO CÁO 6 GIỜ: GIỮ NGUYÊN CÁC CỘT
-    // ==================================================
-
-    else {
-      const hourlyHeaders = hourLabels
-        .map(hour => `<th>${escapeHtml(hour)}</th>`)
-        .join("");
-
-      const rows = employees.map((person, index) => {
-        const lastActiveIndex = getLastActiveHourIndex(
-          person.hourly || []
-        );
-
-        const hourlyCells = hourLabels.map((_, hourIndex) => {
-          const value = toSafeNumber(
-            person.hourly?.[hourIndex]
-          );
-
-          if (hourIndex > lastActiveIndex) {
-            return `<td class="empty"></td>`;
-          }
-
-          const cellClass = value >= WMS_TARGET
-            ? "pass"
-            : "fail";
-
-          return `
-            <td class="${cellClass}">
-              ${formatNumber(value)}
-            </td>
-          `;
-        }).join("");
-
-        const prodClass = person.productivity >= WMS_TARGET
+        const cellClass = value >= WMS_TARGET
           ? "pass"
           : "fail";
 
         return `
-          <tr>
-            <td>${index + 1}</td>
-            <td class="name">${escapeHtml(person.name)}</td>
-            <td class="total">${formatNumber(person.total)}</td>
-            <td class="${prodClass}">
-              ${formatNumber(person.productivity)}
-            </td>
-            ${hourlyCells}
-          </tr>
+          <td class="${cellClass} hour-cell">
+            ${formatNumber(value)}
+          </td>
         `;
       }).join("");
 
-      subtitle = individual
-        ? `Nhân viên: ${employees[0]?.name || ""}`
-        : `Tổng nhân viên: ${report.received_staff} | Đạt KPI: ${report.achieved_staff} | Chưa đạt: ${report.below_target_staff}`;
+      const prodClass = person.productivity >= WMS_TARGET
+        ? "pass"
+        : "fail";
 
-      const summaryTotal = individual
-        ? employees[0]?.total
-        : report.team_total;
+      return `
+        <tr>
+          <td class="rank">${index + 1}</td>
 
-      const achievedCount = individual
-        ? (
-            employees[0]?.productivity >= WMS_TARGET
-              ? 1
-              : 0
-          )
-        : report.achieved_staff;
+          <td class="name">
+            ${escapeHtml(person.name)}
+          </td>
 
-      const belowCount = individual
-        ? (
-            employees[0]?.productivity < WMS_TARGET
-              ? 1
-              : 0
-          )
-        : report.below_target_staff;
+          <td class="total">
+            ${formatNumber(person.total)}
+          </td>
 
-      tableHtml = `
-        <div class="summary">
-          <div class="summary-card">
-            <div class="summary-label">Tổng sản lượng</div>
-            <div class="summary-value">
-              ${formatNumber(summaryTotal)}
-            </div>
-          </div>
+          <td class="prod ${prodClass}">
+            ${formatNumber(person.productivity)}
+          </td>
 
-          <div class="summary-card">
-            <div class="summary-label">Đạt KPI</div>
-            <div class="summary-value green">
-              ${formatNumber(achievedCount)}
-            </div>
-          </div>
-
-          <div class="summary-card">
-            <div class="summary-label">Chưa đạt KPI</div>
-            <div class="summary-value red">
-              ${formatNumber(belowCount)}
-            </div>
-          </div>
-        </div>
-
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>NHÂN VIÊN</th>
-              <th>TỔNG</th>
-              <th>PROD</th>
-              ${hourlyHeaders}
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              rows ||
-              `<tr><td colspan="${4 + hourLabels.length}">Không có dữ liệu</td></tr>`
-            }
-          </tbody>
-        </table>
+          ${hourlyCells}
+        </tr>
       `;
-    }
+    }).join("");
 
-    // ==================================================
-    // HTML + CSS
-    // ==================================================
+    // Thông tin phụ
+    const subtitle = individual
+      ? `Nhân viên: ${employees[0]?.name || ""}`
+      : `Tổng nhân viên: ${report.received_staff}
+         | Đạt KPI: ${report.achieved_staff}
+         | Chưa đạt: ${report.below_target_staff}`;
 
-    const period = report.period || (
-      isOneHourReport
-        ? `Giờ ${hourLabels[0]}`
-        : "6 giờ gần nhất"
-    );
+    const period = report.period || "6 giờ gần nhất";
 
+    const summaryTotal = individual
+      ? employees[0]?.total
+      : report.team_total;
+
+    const achievedCount = individual
+      ? (employees[0]?.productivity >= WMS_TARGET ? 1 : 0)
+      : report.achieved_staff;
+
+    const belowCount = individual
+      ? (employees[0]?.productivity < WMS_TARGET ? 1 : 0)
+      : report.below_target_staff;
+
+    // Nội dung HTML
     const html = `
       <!doctype html>
       <html>
@@ -948,29 +835,35 @@ async function createPickReportImage(employees, report, title, individual = fals
           body {
             margin: 0;
             padding: 28px;
-            font-family: Arial, "Noto Sans", sans-serif;
+            font-family: Arial, Helvetica, sans-serif;
             background: #eef2f7;
-            color: #111827;
+            color: #0f172a;
+            -webkit-font-smoothing: antialiased;
+            text-rendering: geometricPrecision;
           }
 
           .container {
             background: #ffffff;
             padding: 26px;
-            border-radius: 14px;
+            border-radius: 16px;
+            width: max-content;
+            min-width: 100%;
           }
 
           .title {
-            font-size: 32px;
-            font-weight: 800;
-            margin-bottom: 14px;
-            color: #111827;
+            font-size: 34px;
+            font-weight: 900;
+            margin-bottom: 16px;
+            color: #0f172a;
+            letter-spacing: 0.3px;
           }
 
           .subtitle {
-            font-size: 17px;
-            margin-bottom: 16px;
-            color: #475569;
-            line-height: 1.45;
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 12px;
+            color: #334155;
+            line-height: 1.5;
           }
 
           .summary {
@@ -981,20 +874,23 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           .summary-card {
             flex: 1;
-            padding: 16px;
-            border-radius: 10px;
+            padding: 17px;
+            border-radius: 12px;
             background: #f1f5f9;
+            border: 1px solid #dbe3ed;
           }
 
           .summary-label {
-            font-size: 14px;
-            color: #64748b;
-            margin-bottom: 7px;
+            font-size: 15px;
+            font-weight: 700;
+            color: #475569;
+            margin-bottom: 8px;
           }
 
           .summary-value {
-            font-size: 25px;
-            font-weight: 800;
+            font-size: 28px;
+            font-weight: 900;
+            color: #0f172a;
           }
 
           .green {
@@ -1002,116 +898,101 @@ async function createPickReportImage(employees, report, title, individual = fals
           }
 
           .red {
-            color: #dc2626;
+            color: #b91c1c;
           }
 
           table {
-            border-collapse: collapse;
+            border-collapse: separate;
+            border-spacing: 5px 4px;
             width: 100%;
             table-layout: auto;
-            font-size: 15px;
+            font-size: 17px;
           }
 
-          th, td {
-            border: 1px solid #cbd5e1;
-            padding: 11px 9px;
+          th,
+          td {
+            border: 1.5px solid #94a3b8;
+            border-radius: 9px;
+            padding: 12px 10px;
             text-align: center;
             white-space: nowrap;
+            overflow: hidden;
+            font-size: 17px;
+            font-weight: 800;
+            color: #0f172a;
+            line-height: 1.35;
           }
 
           th {
             background: #1e293b;
             color: #ffffff;
+            border-color: #1e293b;
+            font-size: 15px;
+            font-weight: 900;
+            padding: 13px 10px;
+          }
+
+          th.hour-head {
+            min-width: 85px;
+          }
+
+          td.rank {
+            min-width: 48px;
             font-weight: 800;
-            font-size: 14px;
+            background: #f1f5f9;
           }
 
           td.name {
             text-align: left;
-            font-weight: 700;
+            font-weight: 900;
+            font-size: 17px;
             min-width: 205px;
+            background: #f8fafc;
+            color: #0f172a;
           }
 
           td.total {
-            font-weight: 800;
+            min-width: 90px;
+            font-size: 17px;
+            font-weight: 900;
+            background: #f1f5f9;
+          }
+
+          td.prod {
+            min-width: 105px;
+            font-size: 18px;
+            font-weight: 900;
+          }
+
+          td.hour-cell {
+            min-width: 85px;
+            font-size: 17px;
+            font-weight: 900;
           }
 
           .pass {
-            background: #dcfce7 !important;
-            color: #166534;
-            font-weight: 800;
+            background: #bbf7d0 !important;
+            color: #14532d !important;
+            border-color: #4ade80 !important;
           }
 
           .fail {
-            background: #fee2e2 !important;
-            color: #991b1b;
-            font-weight: 800;
+            background: #fecaca !important;
+            color: #7f1d1d !important;
+            border-color: #f87171 !important;
           }
 
           .empty {
-            background: #f8fafc;
-            color: transparent;
-          }
-
-          tbody tr:nth-child(even) td:not(.pass):not(.fail) {
-            background: #f8fafc;
-          }
-
-          /* BẢNG BÁO CÁO 1 GIỜ */
-
-          .hourly-only-table {
-            width: 100%;
-            table-layout: fixed;
-            border-collapse: collapse;
-            font-size: 20px;
-          }
-
-          .hourly-only-table th {
-            padding: 17px 12px;
-            font-size: 19px;
-            height: 58px;
-          }
-
-          .hourly-only-table th:first-child,
-          .hourly-only-table td:first-child {
-            width: 62%;
-            text-align: left;
-          }
-
-          .hourly-only-table th:last-child,
-          .hourly-only-table td:last-child {
-            width: 38%;
-            text-align: center;
-          }
-
-          .hourly-only-table td {
-            padding: 15px 12px;
-            height: 55px;
-            font-size: 20px;
-          }
-
-          .hour-name {
-            font-weight: 700;
-            white-space: normal;
-            overflow-wrap: anywhere;
-          }
-
-          .hour-value {
-            font-size: 22px !important;
-            font-weight: 800;
+            background: #f8fafc !important;
+            border-color: #cbd5e1 !important;
+            color: transparent !important;
           }
 
           .footer {
             margin-top: 18px;
-            font-size: 14px;
-            color: #64748b;
-          }
-
-          .hourly-footer {
-            margin-top: 14px;
-            font-size: 14px;
-            color: #64748b;
-            text-align: right;
+            font-size: 15px;
+            font-weight: 700;
+            color: #475569;
           }
         </style>
       </head>
@@ -1124,57 +1005,88 @@ async function createPickReportImage(employees, report, title, individual = fals
           </div>
 
           <div class="subtitle">
-            ${
-              isOneHourReport
-                ? subtitle
-                : `
-                  Ngày: ${escapeHtml(report.date)}
-                  | Thời gian: ${escapeHtml(period)}
-                  | KPI: ${WMS_TARGET} sản phẩm/giờ
-                `
-            }
+            Ngày: ${escapeHtml(report.date)}
+            | Thời gian: ${escapeHtml(period)}
+            | KPI: ${WMS_TARGET} sản phẩm/giờ
           </div>
 
-          ${
-            isOneHourReport
-              ? tableHtml
-              : `
-                <div class="subtitle">
-                  ${escapeHtml(subtitle)}
-                </div>
-                ${tableHtml}
-              `
-          }
+          <div class="subtitle">
+            ${escapeHtml(subtitle)}
+          </div>
 
-          ${
-            isOneHourReport
-              ? `
-                <div class="hourly-footer">
-                  PROD PICK | KPI ${WMS_TARGET}
-                  | Ô xanh: đạt KPI | Ô đỏ: dưới KPI
-                </div>
-              `
-              : `
-                <div class="footer">
-                  PROD PICK | KPI ${WMS_TARGET}
-                  | Ô xanh: đạt KPI | Ô đỏ: dưới KPI
-                </div>
-              `
-          }
+          <div class="summary">
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Tổng sản lượng
+              </div>
+
+              <div class="summary-value">
+                ${formatNumber(summaryTotal)}
+              </div>
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Đạt KPI
+              </div>
+
+              <div class="summary-value green">
+                ${formatNumber(achievedCount)}
+              </div>
+            </div>
+
+            <div class="summary-card">
+              <div class="summary-label">
+                Chưa đạt KPI
+              </div>
+
+              <div class="summary-value red">
+                ${formatNumber(belowCount)}
+              </div>
+            </div>
+
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>NHÂN VIÊN</th>
+                <th>TỔNG</th>
+                <th>PROD</th>
+                ${hourlyHeaders}
+              </tr>
+            </thead>
+
+            <tbody>
+              ${
+                rows ||
+                `<tr>
+                  <td colspan="${4 + hourLabels.length}">
+                    Không có dữ liệu
+                  </td>
+                </tr>`
+              }
+            </tbody>
+          </table>
+
+          <div class="footer">
+            PROD PICK | KPI ${WMS_TARGET}
+            | Ô xanh: đạt KPI
+            | Ô đỏ: dưới KPI
+          </div>
 
         </div>
       </body>
       </html>
     `;
 
-    // ==================================================
-    // RENDER PNG
-    // ==================================================
-
+    // Tạo trang độ phân giải cao
     page = await browser.newPage({
       viewport: {
-        width: isOneHourReport ? 900 : 1900,
-        height: 1400
+        width: 2200,
+        height: 1600
       },
       deviceScaleFactor: 2
     });
@@ -1185,14 +1097,25 @@ async function createPickReportImage(employees, report, title, individual = fals
       waitUntil: "domcontentloaded"
     });
 
+    // Đợi trình duyệt hoàn tất render chữ
+    await page.evaluate(async () => {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+    });
+
+    // Xuất ảnh PNG độ nét cao
     const image = await page.locator("body").screenshot({
       type: "png",
       fullPage: true,
-      animations: "disabled"
+      animations: "disabled",
+      scale: "device"
     });
 
     if (image.length > 3500000) {
-      throw new Error("Ảnh báo cáo quá lớn để gửi qua SeaTalk.");
+      throw new Error(
+        "Ảnh báo cáo quá lớn để gửi qua SeaTalk."
+      );
     }
 
     return image;
