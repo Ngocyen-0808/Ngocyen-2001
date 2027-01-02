@@ -551,8 +551,7 @@ async function getWmsDataByRange(fromTime, toTime) {
   const cookie = process.env.WMS_COOKIE;
   const csrf = process.env.WMS_CSRF_TOKEN;
   const userEmail = process.env.WMS_USER_EMAIL;
-
-  if (!cookie || !csrf || !userEmail) {
+    if (!cookie || !csrf || !userEmail) {
     throw new Error("Thiếu WMS_COOKIE, WMS_CSRF_TOKEN hoặc WMS_USER_EMAIL trong Render.");
   }
 
@@ -951,165 +950,147 @@ async function createPickReportImage(employees, report, title, individual = fals
 
           body {
             margin: 0;
-            padding: 28px;
+            padding: 18px;
             font-family: Arial, "Noto Sans", sans-serif;
-            background: #eef2f7;
-            color: #111827;
+            background: #ffffff;
+            color: #172033;
           }
 
           .container {
             background: #ffffff;
-            padding: 26px;
-            border-radius: 18px;
+            padding: 12px 14px 14px;
+            border-radius: 8px;
           }
 
           .title {
-            font-size: 34px;
+            font-size: 27px;
             font-weight: 900;
-            margin-bottom: 14px;
-            color: #111827;
+            margin-bottom: 5px;
+            color: #172033;
           }
 
           .subtitle {
-            font-size: 18px;
+            font-size: 14px;
             font-weight: 600;
-            margin-bottom: 10px;
-            color: #475569;
-            line-height: 1.5;
+            margin-bottom: 7px;
+            color: #64748b;
+            line-height: 1.4;
           }
 
           .summary {
             display: flex;
-            gap: 14px;
-            margin: 20px 0;
+            gap: 9px;
+            margin: 12px 0;
           }
 
           .summary-card {
             flex: 1;
-            padding: 16px;
-            border-radius: 14px;
-            background: #f1f5f9;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #f1f5fb;
           }
 
           .summary-label {
-            font-size: 15px;
+            font-size: 12px;
             font-weight: 700;
             color: #64748b;
-            margin-bottom: 7px;
+            margin-bottom: 4px;
           }
 
           .summary-value {
-            font-size: 27px;
+            font-size: 21px;
             font-weight: 900;
-            color: #111827;
+            color: #172033;
           }
 
-          .green {
-            color: #15803d;
-          }
-
-          .red {
-            color: #dc2626;
-          }
+          .green { color: #15803d; }
+          .red { color: #dc2626; }
 
           table {
             border-collapse: separate;
-            border-spacing: 5px 4px;
+            border-spacing: 3px 2px;
             width: 100%;
             table-layout: auto;
-            font-size: 17px;
+            font-size: 14px;
           }
 
           th,
           td {
-            border: 1px solid #cbd5e1;
-            padding: 13px 12px;
+            border: 0;
+            padding: 7px 8px;
             text-align: center;
             white-space: nowrap;
-            border-radius: 9px;
-            font-weight: 800;
+            border-radius: 5px;
+            font-weight: 700;
+            line-height: 1.15;
           }
 
           th {
-            background: #1e293b;
+            background: #2446ad;
             color: #ffffff;
-            font-size: 16px;
+            font-size: 13px;
             font-weight: 900;
+            padding-top: 9px;
+            padding-bottom: 9px;
           }
 
           td.name {
             text-align: left;
-            font-weight: 800;
-            min-width: 205px;
-            background: #f8fafc;
-            color: #111827;
+            font-weight: 700;
+            min-width: 185px;
+            background: #f7f9fc;
+            color: #263247;
           }
 
           th.name-head {
             text-align: left;
-            min-width: 205px;
+            min-width: 185px;
           }
 
-          th.hour-head {
-            min-width: 160px;
-          }
-
-          td.hourly-value {
-            font-size: 19px;
-            min-width: 160px;
-          }
-
-          td.total {
-            font-weight: 900;
-          }
-
-          td.rank {
-            min-width: 45px;
-            background: #f1f5f9;
-          }
+          th.hour-head { min-width: 125px; }
+          td.hourly-value { font-size: 18px; min-width: 125px; }
+          td.total { font-weight: 900; color: #172033; }
+          td.rank { min-width: 30px; background: #f1f5f9; color: #64748b; }
 
           .pass {
-            background: #dcfce7 !important;
+            background: #ccefdc !important;
             color: #166534 !important;
             font-weight: 900;
           }
 
           .fail {
-            background: #fee2e2 !important;
-            color: #991b1b !important;
+            background: #fbdada !important;
+            color: #a61b1b !important;
             font-weight: 900;
           }
 
           .empty {
-            background: #f8fafc;
+            background: #f7f9fc;
             color: transparent;
           }
 
           tbody tr:nth-child(even) td:not(.pass):not(.fail) {
-            background: #f1f5f9;
+            background: #f7f9fc;
           }
 
           .footer {
-            margin-top: 18px;
-            font-size: 15px;
-            font-weight: 700;
+            margin-top: 10px;
+            font-size: 12px;
+            font-weight: 600;
             color: #64748b;
           }
 
-          /* Báo cáo từng giờ */
+          /* Báo cáo từng giờ: giữ bảng lớn, dễ đọc */
           .hourly-report table {
             width: 100%;
             max-width: 850px;
             margin: 0 auto;
           }
 
-          .hourly-report td.name {
-            width: 65%;
-          }
-
-          .hourly-report td.hourly-value {
-            width: 35%;
-          }
+          .hourly-report td.name { width: 65%; }
+          .hourly-report td.hourly-value { width: 35%; }
+          .hourly-report th,
+          .hourly-report td { padding: 11px 12px; }
 
         </style>
       </head>
@@ -1122,7 +1103,7 @@ async function createPickReportImage(employees, report, title, individual = fals
           </div>
 
           <div class="subtitle">
-            Ngày: ${escapeHtml(report.date || "")}
+                      Ngày: ${escapeHtml(report.date || "")}
             | Thời gian: ${escapeHtml(period)}
             | KPI: ${WMS_TARGET} sản phẩm/giờ
           </div>
@@ -1161,9 +1142,6 @@ async function createPickReportImage(employees, report, title, individual = fals
       </html>
     `;
 
-    // ==========================================
-    // TẠO ẢNH PNG
-    // ==========================================
     console.log(
       `[PNG] Bắt đầu mở trang: ${employees.length} nhân viên, ${hourLabels.length} khung giờ`
     );
@@ -1173,8 +1151,6 @@ async function createPickReportImage(employees, report, title, individual = fals
         width: isHourlyReport ? 1100 : 2200,
         height: 1600
       },
-      // Chỉ giảm độ phân giải cho báo cáo thủ công nhiều cột/nhân viên.
-      // Báo cáo tự động từng giờ giữ nguyên chất lượng 2x như trước.
       deviceScaleFactor: isHourlyReport ? 2 : 1
     });
 
@@ -1191,8 +1167,6 @@ async function createPickReportImage(employees, report, title, individual = fals
       type: "png",
       fullPage: true,
       animations: "disabled",
-      // Báo cáo thủ công chụp theo kích thước CSS để giảm RAM;
-      // báo cáo tự động từng giờ giữ nguyên scale device.
       scale: isHourlyReport ? "device" : "css",
       timeout: 60000
     });
@@ -1274,7 +1248,6 @@ async function sendPickReport(command, threadId = null) {
 
   console.log(`Tạo ảnh ${isTeam ? "toàn đội" : "cá nhân"}: ${employees.length} nhân viên`);
 
-  // Tạo ảnh báo cáo trước khi gửi.
   const image = await createPickReportImage(
     employees,
     report,
@@ -1282,41 +1255,37 @@ async function sendPickReport(command, threadId = null) {
     !isTeam
   );
 
-  // Gửi phần tóm tắt và ảnh báo cáo vào CÙNG một Thread.
-  // Với yêu cầu từ tin nhắn gốc, threadId chính là message_id của tin nhắn gốc;
-  // với yêu cầu nằm trong Thread có sẵn, dùng message.thread_id từ callback.
+  const summaryLines = [];
 
-const summaryLines = [];
+  if (isTeam) {
+    summaryLines.push(
+      `📊 BÁO CÁO PROD PICK | ${report.period || "6 giờ gần nhất"}`,
+      "",
+      `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ`,
+      `📦 Tổng sản lượng: ${formatNumber(report.team_total)} sản phẩm`,
+      "",
+      "👥 NHÂN SỰ",
+      `• Tổng nhân viên: ${report.received_staff}`,
+      `• 🟢 Đạt KPI: ${report.achieved_staff}`,
+      `• 🔴 Chưa đạt KPI: ${report.below_target_staff}`
+    );
+  } else {
+    const person = employees[0];
 
-if (isTeam) {
-  summaryLines.push(
-    `📊 BÁO CÁO PROD PICK | ${report.period || "6 giờ gần nhất"}`,
-    "",
-    `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ`,
-    `📦 Tổng sản lượng: ${formatNumber(report.team_total)} sản phẩm`,
-    "",
-    "👥 NHÂN SỰ",
-    `• Tổng nhân viên: ${report.received_staff}`,
-    `• 🟢 Đạt KPI: ${report.achieved_staff}`,
-    `• 🔴 Chưa đạt KPI: ${report.below_target_staff}`
-  );
-} else {
-  const person = employees[0];
+    summaryLines.push(
+      `📊 BÁO CÁO PROD PICK - ${person.name}`,
+      `⏰ Thời gian: ${report.period || "6 giờ gần nhất"}`,
+      `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ`,
+      `📦 Tổng sản lượng: ${formatNumber(person.total)} sản phẩm`,
+      `⚡ Prod: ${formatNumber(person.productivity)} SP/giờ`,
+      person.productivity >= WMS_TARGET
+        ? "🟢 ĐẠT KPI"
+        : "🔴 CHƯA ĐẠT KPI"
+    );
+  }
 
-  summaryLines.push(
-    `📊 BÁO CÁO PROD PICK - ${person.name}`,
-    `⏰ Thời gian: ${report.period || "6 giờ gần nhất"}`,
-    `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ`,
-    `📦 Tổng sản lượng: ${formatNumber(person.total)} sản phẩm`,
-    `⚡ Prod: ${formatNumber(person.productivity)} SP/giờ`,
-    person.productivity >= WMS_TARGET
-      ? "🟢 ĐẠT KPI"
-      : "🔴 CHƯA ĐẠT KPI"
-  );
-}
-
-await sendBotText(summaryLines.join("\n"), threadId);
-await sendBotImage(image, threadId);
+  await sendBotText(summaryLines.join("\n"), threadId);
+  await sendBotImage(image, threadId);
 }
 
 // ==================================================
@@ -1329,8 +1298,6 @@ async function sendScheduledHourlyReport() {
   const now = new Date();
   const parts = getVietnamParts(now);
 
-  // Báo cáo giờ trước được kích hoạt từ phút 05. Nếu Render khởi động lại
-  // sau phút 05 trong cùng giờ, scheduler vẫn có thể chạy bù thay vì bỏ lỡ.
   if (parts.minute < 5) return;
 
   const hourRange = getPreviousCompletedHourRange(now);
@@ -1346,7 +1313,6 @@ async function sendScheduledHourlyReport() {
 
   if (progress.complete || scheduledReportInFlight) return;
 
-  // Tránh gọi WMS liên tục khi có lỗi; thử lại sau 60 giây trong cùng giờ.
   if (Date.now() - progress.lastAttemptAt < 60000) return;
 
   progress.lastAttemptAt = Date.now();
@@ -1359,7 +1325,6 @@ async function sendScheduledHourlyReport() {
     const report = await getWmsProdPickOneHour(hourRange);
     const hourLabel = report.hour_labels[0];
 
-    // Tạo ảnh trước khi gửi thông báo để tránh gửi @all nếu việc tạo ảnh lỗi.
     const image = await createPickReportImage(
       report.employees,
       report,
@@ -1369,13 +1334,13 @@ async function sendScheduledHourlyReport() {
 
     if (!progress.textSent) {
       await sendBotText(
-       `📊 BÁO CÁO PROD PICK | ${hourLabel}\n\n` +
-`🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ\n` +
-`📦 Tổng sản lượng: ${formatNumber(report.team_total)} sản phẩm\n\n` +
-`👥 NHÂN SỰ\n` +
-`• Tổng nhân viên: ${report.received_staff}\n` +
-`• 🟢 Đạt KPI: ${report.achieved_staff}\n` +
-`• 🔴 Chưa đạt KPI: ${report.below_target_staff}`,
+        `📊 BÁO CÁO PROD PICK | ${hourLabel}\n\n` +
+        `🎯 KPI mục tiêu: ${WMS_TARGET} SP/giờ\n` +
+        `📦 Tổng sản lượng: ${formatNumber(report.team_total)} sản phẩm\n\n` +
+        `👥 NHÂN SỰ\n` +
+        `• Tổng nhân viên: ${report.received_staff}\n` +
+        `• 🟢 Đạt KPI: ${report.achieved_staff}\n` +
+        `• 🔴 Chưa đạt KPI: ${report.below_target_staff}`,
         null,
         true
       );
@@ -1393,7 +1358,6 @@ async function sendScheduledHourlyReport() {
     lastScheduledReportKey = reportKey;
     scheduledReportProgress.set(reportKey, progress);
 
-    // Giữ map gọn, chỉ cần trạng thái của vài giờ gần nhất.
     for (const key of scheduledReportProgress.keys()) {
       if (key !== reportKey) scheduledReportProgress.delete(key);
     }
@@ -1675,4 +1639,3 @@ async function shutdown() {
 }
 
 process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
