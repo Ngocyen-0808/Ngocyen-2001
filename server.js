@@ -857,8 +857,7 @@ async function createPickReportImage(employees, report, title, individual = fals
         </tr>
       `;
     }).join("");
-
-    // ==========================================
+        // ==========================================
     // THÔNG TIN PHỤ
     // ==========================================
     const subtitle = isHourlyReport
@@ -1165,29 +1164,45 @@ async function createPickReportImage(employees, report, title, individual = fals
     // ==========================================
     // TẠO ẢNH PNG
     // ==========================================
+    console.log(
+      `[PNG] Bắt đầu mở trang: ${employees.length} nhân viên, ${hourLabels.length} khung giờ`
+    );
+
     page = await browser.newPage({
       viewport: {
         width: isHourlyReport ? 1100 : 2200,
         height: 1600
       },
-      deviceScaleFactor: 2
+      // Chỉ giảm độ phân giải cho báo cáo thủ công nhiều cột/nhân viên.
+      // Báo cáo tự động từng giờ giữ nguyên chất lượng 2x như trước.
+      deviceScaleFactor: isHourlyReport ? 2 : 1
     });
 
-    page.setDefaultTimeout(30000);
+    page.setDefaultTimeout(60000);
 
     await page.setContent(html, {
-      waitUntil: "domcontentloaded"
+      waitUntil: "domcontentloaded",
+      timeout: 60000
     });
+
+    console.log("[PNG] Đã dựng HTML, bắt đầu chụp ảnh...");
 
     const image = await page.locator("body").screenshot({
       type: "png",
       fullPage: true,
       animations: "disabled",
-      scale: "device"
+      // Báo cáo thủ công chụp theo kích thước CSS để giảm RAM;
+      // báo cáo tự động từng giờ giữ nguyên scale device.
+      scale: isHourlyReport ? "device" : "css",
+      timeout: 60000
     });
 
+    console.log(`[PNG] Chụp ảnh xong: ${(image.length / 1024).toFixed(0)} KB`);
+
     if (image.length > 3500000) {
-      throw new Error("Ảnh báo cáo quá lớn để gửi qua SeaTalk.");
+      throw new Error(
+        `Ảnh báo cáo quá lớn (${(image.length / 1024 / 1024).toFixed(2)} MB), vượt giới hạn gửi SeaTalk.`
+      );
     }
 
     return image;
@@ -1270,7 +1285,7 @@ async function sendPickReport(command, threadId = null) {
   // Gửi phần tóm tắt và ảnh báo cáo vào CÙNG một Thread.
   // Với yêu cầu từ tin nhắn gốc, threadId chính là message_id của tin nhắn gốc;
   // với yêu cầu nằm trong Thread có sẵn, dùng message.thread_id từ callback.
- 
+
 const summaryLines = [];
 
 if (isTeam) {
@@ -1303,6 +1318,7 @@ if (isTeam) {
 await sendBotText(summaryLines.join("\n"), threadId);
 await sendBotImage(image, threadId);
 }
+
 // ==================================================
 // 14. AUTOMATIC REPORT AT MINUTE 05
 // ==================================================
